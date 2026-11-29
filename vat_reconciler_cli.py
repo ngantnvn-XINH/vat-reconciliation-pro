@@ -78,22 +78,22 @@ def main():
     
     if args.in_gdt:
         print(f"[*] Đang chuẩn hóa HĐĐT Mua vào (TCT): {args.in_gdt}...")
-        in_gdt_list = ExcelNormalizer.normalize_multiple_sources(args.in_gdt, deduplicate=True, log_fn=print)
+        in_gdt_list = ExcelNormalizer.normalize_multiple_sources(args.in_gdt, deduplicate=True, invoice_side='in', log_fn=print)
         print(f"    -> Đã nạp & chuẩn hóa thành công: {len(in_gdt_list):,} hóa đơn")
         
     if args.in_nb:
         print(f"[*] Đang chuẩn hóa Bảng kê Mua vào (Nội bộ): {args.in_nb}...")
-        in_nb_list = ExcelNormalizer.normalize_multiple_sources(args.in_nb, deduplicate=False, log_fn=print)
+        in_nb_list = ExcelNormalizer.normalize_multiple_sources(args.in_nb, deduplicate=False, invoice_side='in', log_fn=print)
         print(f"    -> Đã nạp & chuẩn hóa thành công: {len(in_nb_list):,} hóa đơn")
         
     if args.out_gdt:
         print(f"[*] Đang chuẩn hóa HĐĐT Bán ra (TCT): {args.out_gdt}...")
-        out_gdt_list = ExcelNormalizer.normalize_multiple_sources(args.out_gdt, deduplicate=True, log_fn=print)
+        out_gdt_list = ExcelNormalizer.normalize_multiple_sources(args.out_gdt, deduplicate=True, invoice_side='out', log_fn=print)
         print(f"    -> Đã nạp & chuẩn hóa thành công: {len(out_gdt_list):,} hóa đơn")
         
     if args.out_nb:
         print(f"[*] Đang chuẩn hóa Bảng kê Bán ra (Nội bộ): {args.out_nb}...")
-        out_nb_list = ExcelNormalizer.normalize_multiple_sources(args.out_nb, deduplicate=False, log_fn=print)
+        out_nb_list = ExcelNormalizer.normalize_multiple_sources(args.out_nb, deduplicate=False, invoice_side='out', log_fn=print)
         print(f"    -> Đã nạp & chuẩn hóa thành công: {len(out_nb_list):,} hóa đơn")
         
     in_rec = None

@@ -6,25 +6,37 @@ Trái tim xử lý đối chiếu số liệu thuế GTGT:
 1. Đối chiếu HĐĐT Bán ra (GDT) vs Bảng kê Bán ra (Kế toán nội bộ)
 2. Đối chiếu HĐĐT Mua vào (GDT) vs Bảng kê Mua vào (Kế toán nội bộ)
 3. Đối chiếu Tổng hợp Mua vào / Bán ra vs Tờ khai thuế GTGT (Chỉ tiêu [23], [24], [25], [26], [29], [30], [32], [32a], [34], [35])
-4. Tự động phát hiện & phân loại sai lệch:
-   - Hóa đơn có trên hệ thống TCT nhưng kế toán bỏ sót chưa kê khai.
-   - Hóa đơn kế toán kê khai nhưng không tồn tại trên hệ thống TCT (nguy cơ hóa đơn khống, hủy).
-   - Lệch số tiền doanh số hoặc lệch tiền thuế GTGT giữa 2 nguồn.
-   - Kê khai sai kỳ thuế (lệch tháng/quý).
-   - Sai thuế suất (8% vs 10%, 5% vs 10%).
-   - Sai lệch tổng tiền với chỉ tiêu trên tờ khai thuế.
+
+Cơ chế so khớp thông minh 4 tầng (Multi-tier Matching):
+- Tầng 1: Khớp chính xác Ký hiệu chuẩn hóa + Số HĐ + MST.
+- Tầng 2: Khớp Ký hiệu bỏ chữ số mẫu số đầu (VD: '1C23TYY' vs 'C23TYY') + Số HĐ + (MST hoặc Ngày HĐ).
+- Tầng 3: Khớp Số HĐ + Ngày HĐ + (MST hoặc Tên đối tác hoặc Doanh số).
+- Tầng 4: Khớp Số HĐ + MST (khi 1 bên bỏ trống Ký hiệu).
 """
 
+import re
 from typing import List, Dict, Any, Tuple, Optional
-import collections
 
-def make_invoice_key(ky_hieu: str, so_hd: str, mst: str = "") -> str:
-    """Tạo khóa định danh duy nhất cho hóa đơn"""
-    # Chuẩn hóa số HĐ: bỏ số 0 ở đầu nếu toàn số (0000163 -> 163) để khớp mềm
-    so_clean = str(so_hd or '').strip().lstrip('0') or '0'
-    kh_clean = str(ky_hieu or '').strip().upper()
-    mst_clean = str(mst or '').strip().replace('-', '').replace(' ', '')
-    return f"{kh_clean}_{so_clean}_{mst_clean}"
+
+def clean_so_hd_key(so_hd: Any) -> str:
+    return str(so_hd or '').strip().lstrip('0') or '0'
+
+
+def clean_kh_key(ky_hieu: Any) -> str:
+    kh = re.sub(r'[\s/\-_]', '', str(ky_hieu or '').strip().upper())
+    return kh
+
+
+def strip_model_prefix(kh: str) -> str:
+    """Chuyển '1C23TAA' -> 'C23TAA' để so khớp khi 1 bên tách riêng cột mẫu số '1'."""
+    if len(kh) == 7 and kh[0] in ('1', '2') and kh[1] in ('C', 'K'):
+        return kh[1:]
+    return kh
+
+
+def clean_mst_key(mst: Any) -> str:
+    return re.sub(r'[\s\-]', '', str(mst or '').strip())
+
 
 class VatReconciler:
     @staticmethod
@@ -33,22 +45,11 @@ class VatReconciler:
         internal_list: List[Dict[str, Any]],
         match_type: str = "Đầu vào"
     ) -> Dict[str, Any]:
-        """
-        Đối chiếu 2 danh sách hóa đơn (GDT vs Nội bộ).
-        Trả về kết quả chi tiết:
-        - Khớp hoàn toàn (Both matched, equal amount)
-        - Lệch tiền (Matched, diff in revenue or tax)
-        - Thừa ở GDT (Chưa kê khai trên bảng kê)
-        - Thừa ở Bảng kê (Có trên bảng kê nhưng không có trên GDT)
-        """
-        # Tạo map cho internal
-        internal_map = {}
+        # Lập chỉ mục theo Số HĐ đã bỏ số 0 đầu để tìm ứng viên cực nhanh O(1)
+        by_so_hd: Dict[str, List[Dict[str, Any]]] = {}
         for item in internal_list:
-            key = make_invoice_key(item.get('ky_hieu', ''), item.get('so_hd', ''), item.get('mst', ''))
-            # Nếu trùng key thì gom danh sách
-            if key not in internal_map:
-                internal_map[key] = []
-            internal_map[key].append(item)
+            so_k = clean_so_hd_key(item.get('so_hd', ''))
+            by_so_hd.setdefault(so_k, []).append(item)
             
         matched_perfect = []
         matched_diff_amount = []
@@ -56,75 +57,95 @@ class VatReconciler:
         used_internal_ids = set()
         
         for g_item in gdt_list:
-            key = make_invoice_key(g_item.get('ky_hieu', ''), g_item.get('so_hd', ''), g_item.get('mst', ''))
-            # Nếu không tìm thấy key đầy đủ, thử tìm theo số HĐ + MST (bỏ ký hiệu)
-            candidates = internal_map.get(key)
-            if not candidates:
-                # Tìm fallback theo số HĐ + ngày hoặc số HĐ + doanh số
-                so_only = str(g_item.get('so_hd', '')).strip().lstrip('0')
-                for int_key, items in internal_map.items():
-                    for it in items:
-                        if id(it) in used_internal_ids:
-                            continue
-                        it_so = str(it.get('so_hd', '')).strip().lstrip('0')
-                        if it_so == so_only and (it.get('mst') == g_item.get('mst') or abs(it.get('doanh_so', 0) - g_item.get('doanh_so', 0)) < 100):
-                            candidates = [it]
-                            break
-                    if candidates:
-                        break
-                        
+            g_so = clean_so_hd_key(g_item.get('so_hd', ''))
+            g_kh = clean_kh_key(g_item.get('ky_hieu', ''))
+            g_kh_short = strip_model_prefix(g_kh)
+            g_mst = clean_mst_key(g_item.get('mst', ''))
+            g_date = str(g_item.get('ngay_hd', '')).strip()
+            g_ds = float(g_item.get('doanh_so', 0) or 0)
+
+            candidates = [c for c in by_so_hd.get(g_so, []) if id(c) not in used_internal_ids]
+            chosen = None
+
             if candidates:
-                # Chọn candidate chưa dùng
-                chosen = None
+                # Chấm điểm từng ứng viên có cùng Số HĐ
+                best_cand = None
+                best_score = -1
                 for c in candidates:
-                    if id(c) not in used_internal_ids:
-                        chosen = c
-                        break
-                if chosen:
-                    used_internal_ids.add(id(chosen))
-                    diff_ds = round(g_item.get('doanh_so', 0) - chosen.get('doanh_so', 0), 2)
-                    diff_thue = round(g_item.get('tien_thue', 0) - chosen.get('tien_thue', 0), 2)
+                    c_kh = clean_kh_key(c.get('ky_hieu', ''))
+                    c_kh_short = strip_model_prefix(c_kh)
+                    c_mst = clean_mst_key(c.get('mst', ''))
+                    c_date = str(c.get('ngay_hd', '')).strip()
+                    c_ds = float(c.get('doanh_so', 0) or 0)
+
+                    score = 0
+                    # Kiểm tra xung đột cứng: nếu cả 2 bên đều có MST khác rỗng mà khác hẳn nhau (và ngày cũng khác) -> không ghép nhầm
+                    if g_mst and c_mst and g_mst != c_mst and g_date and c_date and g_date != c_date:
+                        continue
+
+                    if g_kh and c_kh:
+                        if g_kh == c_kh or g_kh_short == c_kh_short:
+                            score += 50
+                        elif g_kh[-3:] == c_kh[-3:]:
+                            # Cùng 3 chữ cuối ký hiệu (VD: Sheet1 ghi nhầm năm 1C22TYY vs 1C23TYY như trong Book1)
+                            score += 25
+                        else:
+                            # Khác ký hiệu hoàn toàn
+                            continue
+
+                    if g_date and c_date and g_date == c_date:
+                        score += 40
+                    if g_mst and c_mst and g_mst == c_mst:
+                        score += 40
+                    if abs(g_ds - c_ds) <= 5.0:
+                        score += 30
+
+                    # Chỉ chấp nhận ghép nếu đạt tối thiểu 1 tiêu chí neo (cùng ký hiệu, hoặc cùng ngày, hoặc cùng MST, hoặc cùng số tiền)
+                    if score >= 30 and score > best_score:
+                        best_score = score
+                        best_cand = c
+
+                chosen = best_cand
+
+            if chosen is not None:
+                used_internal_ids.add(id(chosen))
+                diff_ds = round(float(g_item.get('doanh_so', 0)) - float(chosen.get('doanh_so', 0)), 2)
+                diff_thue = round(float(g_item.get('tien_thue', 0)) - float(chosen.get('tien_thue', 0)), 2)
+                
+                record = {
+                    'ky_hieu_gdt': g_item.get('ky_hieu', ''),
+                    'so_hd_gdt': g_item.get('so_hd', ''),
+                    'ngay_hd_gdt': g_item.get('ngay_hd', ''),
+                    'mst_gdt': g_item.get('mst', ''),
+                    'ten_dt_gdt': g_item.get('ten_doi_tac', ''),
+                    'doanh_so_gdt': g_item.get('doanh_so', 0),
+                    'tien_thue_gdt': g_item.get('tien_thue', 0),
                     
-                    record = {
-                        'ky_hieu_gdt': g_item.get('ky_hieu', ''),
-                        'so_hd_gdt': g_item.get('so_hd', ''),
-                        'ngay_hd_gdt': g_item.get('ngay_hd', ''),
-                        'mst_gdt': g_item.get('mst', ''),
-                        'ten_dt_gdt': g_item.get('ten_doi_tac', ''),
-                        'doanh_so_gdt': g_item.get('doanh_so', 0),
-                        'tien_thue_gdt': g_item.get('tien_thue', 0),
-                        
-                        'ky_hieu_nb': chosen.get('ky_hieu', ''),
-                        'so_hd_nb': chosen.get('so_hd', ''),
-                        'ngay_hd_nb': chosen.get('ngay_hd', ''),
-                        'mst_nb': chosen.get('mst', ''),
-                        'ten_dt_nb': chosen.get('ten_doi_tac', ''),
-                        'doanh_so_nb': chosen.get('doanh_so', 0),
-                        'tien_thue_nb': chosen.get('tien_thue', 0),
-                        
-                        'diff_doanh_so': diff_ds,
-                        'diff_tien_thue': diff_thue,
-                        'dien_giai': chosen.get('dien_giai') or g_item.get('dien_giai', '')
-                    }
+                    'ky_hieu_nb': chosen.get('ky_hieu', ''),
+                    'so_hd_nb': chosen.get('so_hd', ''),
+                    'ngay_hd_nb': chosen.get('ngay_hd', ''),
+                    'mst_nb': chosen.get('mst', ''),
+                    'ten_dt_nb': chosen.get('ten_doi_tac', ''),
+                    'doanh_so_nb': chosen.get('doanh_so', 0),
+                    'tien_thue_nb': chosen.get('tien_thue', 0),
                     
-                    if abs(diff_ds) < 1.0 and abs(diff_thue) < 1.0:
-                        record['trang_thai'] = 'Khớp hoàn toàn'
-                        matched_perfect.append(record)
-                    else:
-                        record['trang_thai'] = 'Khớp HĐ nhưng lệch tiền'
-                        matched_diff_amount.append(record)
+                    'diff_doanh_so': diff_ds,
+                    'diff_tien_thue': diff_thue,
+                    'dien_giai': chosen.get('dien_giai') or g_item.get('dien_giai', '')
+                }
+                
+                # Dung sai làm tròn 5 VND (do quy đổi ngoại tệ USD * tỷ giá hoặc làm tròn số lẻ)
+                if abs(diff_ds) <= 5.0 and abs(diff_thue) <= 5.0:
+                    record['trang_thai'] = 'Khớp hoàn toàn'
+                    matched_perfect.append(record)
                 else:
-                    only_in_gdt.append(g_item)
+                    record['trang_thai'] = 'Khớp HĐ nhưng lệch tiền'
+                    matched_diff_amount.append(record)
             else:
                 only_in_gdt.append(g_item)
                 
-        # Thu thập các HĐ chỉ có ở bảng kê nội bộ
-        only_in_internal = []
-        for it in internal_list:
-            if id(it) not in used_internal_ids:
-                only_in_internal.append(it)
+        only_in_internal = [it for it in internal_list if id(it) not in used_internal_ids]
                 
-        # Tính toán tổng hợp số liệu
         tot_gdt_ds = sum(x.get('doanh_so', 0) for x in gdt_list)
         tot_gdt_thue = sum(x.get('tien_thue', 0) for x in gdt_list)
         tot_nb_ds = sum(x.get('doanh_so', 0) for x in internal_list)
@@ -161,20 +182,14 @@ class VatReconciler:
         out_invoices: List[Dict[str, Any]], 
         vat_return: Dict[str, Any]
     ) -> Dict[str, Any]:
-        """
-        Đối chiếu số liệu tổng hợp hóa đơn mua vào & bán ra với các chỉ tiêu tờ khai 01/GTGT
-        """
-        # 1. Tổng hợp Mua vào từ hóa đơn/bảng kê
         sum_in_ds = sum(x.get('doanh_so', 0) for x in in_invoices)
         sum_in_thue = sum(x.get('tien_thue', 0) for x in in_invoices)
         
-        # 2. Tổng hợp Bán ra từ hóa đơn/bảng kê theo các nhóm thuế suất
         out_kct_ds = sum(x.get('doanh_so', 0) for x in out_invoices if x.get('thue_suat_float') == -1.0)
         out_0_ds = sum(x.get('doanh_so', 0) for x in out_invoices if x.get('thue_suat_float') == 0.0)
         out_5_ds = sum(x.get('doanh_so', 0) for x in out_invoices if 0.045 <= x.get('thue_suat_float', 0) <= 0.055)
         out_5_thue = sum(x.get('tien_thue', 0) for x in out_invoices if 0.045 <= x.get('thue_suat_float', 0) <= 0.055)
         
-        # Nhóm 8% và 10% (kê chung vào chỉ tiêu [32] và [33] hoặc phụ lục giảm thuế)
         out_10_ds = sum(x.get('doanh_so', 0) for x in out_invoices if x.get('thue_suat_float', 0) >= 0.075)
         out_10_thue = sum(x.get('tien_thue', 0) for x in out_invoices if x.get('thue_suat_float', 0) >= 0.075)
         
@@ -183,7 +198,6 @@ class VatReconciler:
         tot_out_ds = sum(x.get('doanh_so', 0) for x in out_invoices)
         tot_out_thue = sum(x.get('tien_thue', 0) for x in out_invoices)
         
-        # 3. Lập bảng so sánh đối chiếu từng chỉ tiêu
         comparisons = [
             {
                 'chi_tieu_ma': '[23]',
@@ -204,7 +218,7 @@ class VatReconciler:
             {
                 'chi_tieu_ma': '[25]',
                 'ten_chi_tieu': 'Thuế GTGT đầu vào được khấu trừ',
-                'so_hoa_don': sum_in_thue, # Giả định khấu trừ toàn bộ, nếu lệch thì có HĐ không đủ điều kiện khấu trừ
+                'so_hoa_don': sum_in_thue,
                 'so_to_khai': vat_return.get('ct25', 0),
                 'chenh_lech': sum_in_thue - vat_return.get('ct25', 0),
                 'loai': 'Đầu vào (Khấu trừ)'
@@ -283,7 +297,6 @@ class VatReconciler:
             }
         ]
         
-        # Đánh giá trạng thái khớp cho từng dòng
         all_matched = True
         for c in comparisons:
             diff = abs(c['chenh_lech'])

@@ -488,7 +488,7 @@ class VatReconcilerApp:
                     )
                 )
 
-            results = MstLookupEngine.lookup_batch(mst_list, max_workers=6, progress_fn=on_progress)
+            results = MstLookupEngine.lookup_batch(mst_list, max_workers=3, progress_fn=on_progress)
             self.mst_results_cache = results
 
             def populate_table():
@@ -586,29 +586,29 @@ class VatReconcilerApp:
             if in_gdt:
                 files = resolve_input_paths(in_gdt, SUPPORTED_TABULAR_EXTS)
                 self.log(f"-> Đang chuẩn hóa HĐĐT Mua vào TCT ({len(files)} file)...")
-                in_gdt_list = ExcelNormalizer.normalize_multiple_sources(in_gdt, deduplicate=True, log_fn=self.log)
-                self.log(f"   => Tổng cộng HĐĐT Mua vào TCT sau chuẩn hóa: {len(in_gdt_list):,} dòng hóa đơn.")
+                in_gdt_list = ExcelNormalizer.normalize_multiple_sources(in_gdt, deduplicate=True, invoice_side='in', log_fn=self.log)
+                self.log(f"   => Tổng cộng HĐĐT Mua vào TCT hợp lệ (đã lọc HĐ hủy & quy đổi tỷ giá): {len(in_gdt_list):,} hóa đơn.")
                 
             in_nb = self.var_in_nb.get().strip()
             if in_nb:
                 files = resolve_input_paths(in_nb, SUPPORTED_TABULAR_EXTS)
                 self.log(f"-> Đang chuẩn hóa Bảng kê Mua vào Nội bộ ({len(files)} file)...")
-                in_nb_list = ExcelNormalizer.normalize_multiple_sources(in_nb, deduplicate=False, log_fn=self.log)
-                self.log(f"   => Tổng cộng Bảng kê Mua vào Nội bộ: {len(in_nb_list):,} dòng hóa đơn.")
+                in_nb_list = ExcelNormalizer.normalize_multiple_sources(in_nb, deduplicate=False, invoice_side='in', log_fn=self.log)
+                self.log(f"   => Tổng cộng Bảng kê Mua vào Nội bộ: {len(in_nb_list):,} hóa đơn.")
                 
             out_gdt = self.var_out_gdt.get().strip()
             if out_gdt:
                 files = resolve_input_paths(out_gdt, SUPPORTED_TABULAR_EXTS)
                 self.log(f"-> Đang chuẩn hóa HĐĐT Bán ra TCT ({len(files)} file)...")
-                out_gdt_list = ExcelNormalizer.normalize_multiple_sources(out_gdt, deduplicate=True, log_fn=self.log)
-                self.log(f"   => Tổng cộng HĐĐT Bán ra TCT sau chuẩn hóa: {len(out_gdt_list):,} dòng hóa đơn.")
+                out_gdt_list = ExcelNormalizer.normalize_multiple_sources(out_gdt, deduplicate=True, invoice_side='out', log_fn=self.log)
+                self.log(f"   => Tổng cộng HĐĐT Bán ra TCT hợp lệ (đã lọc HĐ hủy & quy đổi tỷ giá): {len(out_gdt_list):,} hóa đơn.")
                 
             out_nb = self.var_out_nb.get().strip()
             if out_nb:
                 files = resolve_input_paths(out_nb, SUPPORTED_TABULAR_EXTS)
                 self.log(f"-> Đang chuẩn hóa Bảng kê Bán ra Nội bộ ({len(files)} file)...")
-                out_nb_list = ExcelNormalizer.normalize_multiple_sources(out_nb, deduplicate=False, log_fn=self.log)
-                self.log(f"   => Tổng cộng Bảng kê Bán ra Nội bộ: {len(out_nb_list):,} dòng hóa đơn.")
+                out_nb_list = ExcelNormalizer.normalize_multiple_sources(out_nb, deduplicate=False, invoice_side='out', log_fn=self.log)
+                self.log(f"   => Tổng cộng Bảng kê Bán ra Nội bộ: {len(out_nb_list):,} hóa đơn.")
                 
             in_rec = None
             if in_gdt_list or in_nb_list:

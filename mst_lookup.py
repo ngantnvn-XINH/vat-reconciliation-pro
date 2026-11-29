@@ -35,7 +35,7 @@ from tabular_reader import read_tabular_sheets
 
 def normalize_mst_code(raw_val: Any) -> str:
     """
-    Chuẩn hóa chuỗi Mã số thuế:
+    Chuẩn hóa chuỗi Mã số thuế Việt Nam:
     - Chấp nhận MST 10 chữ số (VD: '0100109106') hoặc 13 chữ số có/không dấu gạch ngang
       (VD: '0100109106-001' hoặc '0100109106001' -> '0100109106-001').
     - Nếu người dùng copy từ cột số trong Excel bị mất số 0 ở đầu (còn 9 số hoặc 12 số):
@@ -66,12 +66,45 @@ def normalize_mst_code(raw_val: Any) -> str:
     return s
 
 
-def classify_tax_status(status_text: str) -> Tuple[str, str]:
+def is_likely_non_tax_code(mst: str) -> Optional[str]:
+    """
+    Phát hiện các mã 10 chữ số không phải Mã số thuế Doanh nghiệp Việt Nam (thường bị lẫn trong bảng kê):
+    - Mã số tờ khai Hải quan / mã nội bộ hệ thống TMS (ID người nộp thuế 10 số bắt đầu bằng '10000...').
+    - Mã khách hàng / nhà cung cấp nước ngoài (VD: Hàn Quốc 796-87-00946 -> 7968700946) hoặc đầu số tỉnh không tồn tại ở VN.
+    """
+    base10 = mst.split("-")[0]
+    if len(base10) != 10 or not base10.isdigit():
+        return "Định dạng không phải MST 10/13 số"
+    if base10.startswith("10000"):
+        return "Mã định danh nội bộ TMS (không phải MST)"
+    # Đầu mã tỉnh MST Việt Nam hợp lệ nằm trong khoảng 01..64 (hoặc 80..89 cho cá nhân/MST đặc thù)
+    prefix2 = int(base10[:2])
+    if prefix2 == 0 or (65 <= prefix2 <= 79) or prefix2 >= 90:
+        return "Mã số nước ngoài / Mã chứng từ (đầu số ngoài danh mục tỉnh VN)"
+    return None
+
+
+def classify_tax_status(status_text: str, found: bool = False) -> Tuple[str, str]:
     """
     Phân loại tình trạng hoạt động của NNT thành (Nhóm rủi ro, Khuyến nghị kiểm tra thuế).
     """
     st = (status_text or "").strip().lower()
-    if not st or "không tìm thấy" in st or "lỗi" in st:
+    if not st:
+        if found:
+            return (
+                "Đang hoạt động (ĐKKD)",
+                "Đã xác nhận tên & địa chỉ doanh nghiệp trên hệ thống ĐKKD."
+            )
+        return (
+            "Không tìm thấy / Sai MST",
+            "Kiểm tra lại tính chính xác của MST trên hóa đơn gốc hoặc tra cứu lại."
+        )
+    if "mã nước ngoài" in st or "không phải mst" in st or "ngoài danh mục" in st:
+        return (
+            "Mã nước ngoài / Mã nội bộ",
+            "Đây là Tax ID nước ngoài hoặc mã chứng từ nội bộ, không thuộc hệ thống MST Cục Thuế VN."
+        )
+    if "không tìm thấy" in st or "lỗi" in st:
         return (
             "Không tìm thấy / Sai MST",
             "Kiểm tra lại tính chính xác của MST trên hóa đơn gốc hoặc tra cứu lại."
@@ -97,7 +130,7 @@ def classify_tax_status(status_text: str) -> Tuple[str, str]:
             "Đủ điều kiện trạng thái MST đang hoạt động bình thường."
         )
     return (
-        "Cần rà soát thêm",
+        "Đang hoạt động / Cần rà soát",
         f"Kiểm tra chi tiết trạng thái: {status_text}"
     )
 
@@ -134,8 +167,15 @@ class MstLookupEngine:
         seen = set()
 
         mst_header_kws = (
-            "mã số thuế", "ma so thue", "mst người bán", "mst người mua",
-            "mst", "tax code", "tax_code", "mã nnt"
+            "mã số thuế người bán", "ma so thue nguoi ban", "mã số thuế người mua", "ma so thue nguoi mua",
+            "mst người bán", "mst người mua", "mã số thuế", "ma so thue", "mst", "tax code", "tax_code"
+        )
+        # Các cột chứa mã 10 số nhưng KHÔNG phải là MST của đối tác mua/bán (như MST tổ chức truyền nhận/giải pháp HĐĐT)
+        exclude_header_kws = (
+            "tổ chức cung cấp giải pháp", "tổ chức truyền nhận", "đại lý thuế"
+        )
+        non_mst_sheet_kws = (
+            "to khai hq", "tờ khai hq", "tk hai quan", "bk02", "loai hinh xk"
         )
 
         for fp in files:
@@ -144,8 +184,10 @@ class MstLookupEngine:
             except Exception:
                 continue
 
-            for _, rows in sheets.items():
+            for sname, rows in sheets.items():
                 if not rows:
+                    continue
+                if any(k in sname.lower() for k in non_mst_sheet_kws):
                     continue
 
                 # Tìm xem có cột tiêu đề MST trong 20 dòng đầu không
@@ -154,8 +196,10 @@ class MstLookupEngine:
                 for r_idx in range(min(20, len(rows))):
                     row = rows[r_idx]
                     for c_idx, cell_val in enumerate(row):
-                        s_val = str(cell_val or "").strip().lower()
-                        if not s_val:
+                        s_val = re.sub(r"\s+", " ", str(cell_val or "").strip().lower())
+                        if not s_val or len(s_val) > 55:
+                            continue
+                        if any(ex in s_val for ex in exclude_header_kws):
                             continue
                         if any(kw == s_val or kw in s_val for kw in mst_header_kws):
                             mst_cols.append(c_idx)
@@ -169,29 +213,35 @@ class MstLookupEngine:
                         for c_idx in mst_cols:
                             if c_idx < len(row):
                                 mst = normalize_mst_code(row[c_idx])
-                                if mst and mst not in seen:
+                                if mst and not is_likely_non_tax_code(mst) and mst not in seen:
                                     seen.add(mst)
                                     out.append(mst)
-                else:
-                    # Quét toàn bộ ô trong sheet nếu là file danh sách MST thuần túy
+                elif len(sheets) == 1:
+                    # Chỉ quét tự do khi file chỉ có 1 sheet danh sách MST đơn thuần (không có dòng tiêu đề)
                     for row in rows:
-                        for cell_val in row:
-                            mst = normalize_mst_code(cell_val)
-                            if mst and mst not in seen:
-                                seen.add(mst)
-                                out.append(mst)
+                        non_empty = [c for c in row if c is not None and str(c).strip() != ""]
+                        if len(non_empty) <= 3:
+                            for cell_val in non_empty:
+                                mst = normalize_mst_code(cell_val)
+                                if mst and not is_likely_non_tax_code(mst) and mst not in seen:
+                                    seen.add(mst)
+                                    out.append(mst)
 
         return out
 
     @staticmethod
-    def lookup_single_mst(mst: str, timeout: int = 10, use_cache: bool = True) -> Dict[str, Any]:
+    def lookup_single_mst(mst: str, timeout: int = 12, use_cache: bool = True) -> Dict[str, Any]:
         """
         Tra cứu thông tin 1 Mã số thuế từ cơ sở dữ liệu đồng bộ Tổng cục Thuế:
         1. Nguồn 1 (`api.vietqr.io/v2/business/{mst}` - Đồng bộ từ `gdt.gov.vn`):
-           Lấy Tên chính thức, Tên quốc tế, Tên viết tắt, Địa chỉ thuế hiện hành, Tình trạng hoạt động GDT, Thời điểm cập nhật.
+           Có cơ chế tự động Retry 3 lần kèm Exponential Backoff khi gặp Rate Limit (HTTP 429) hoặc Timeout mạng.
         2. Nguồn 2 (`escodata.net/api-mst/{mst}.htm`):
-           Bổ sung Người đại diện pháp luật, Địa chỉ ĐKKD chi tiết và đối chiếu chéo tình trạng hoạt động.
+           Bổ sung Người đại diện pháp luật, Địa chỉ ĐKKD chi tiết và đối chiếu chéo.
+        3. Nếu là MST chi nhánh 13 số (`XXXXXXXXXX-XXX`) mà Nguồn 1 chưa đồng bộ trạng thái riêng của chi nhánh,
+           tự động đối chiếu bổ sung trạng thái từ MST công ty mẹ 10 số.
         """
+        import time
+
         norm_mst = normalize_mst_code(mst) or str(mst).strip()
         if use_cache and norm_mst in MstLookupEngine._cache:
             return dict(MstLookupEngine._cache[norm_mst])
@@ -219,26 +269,49 @@ class MstLookupEngine:
             "found": False,
         }
 
-        # 1. Gọi VietQR GDT Sync API
-        try:
-            url_vqr = f"https://api.vietqr.io/v2/business/{norm_mst}"
-            req = urllib.request.Request(url_vqr, headers=headers)
-            with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
-                payload = json.loads(resp.read().decode("utf-8", errors="replace"))
-                if payload.get("code") == "00" and payload.get("data"):
-                    d = payload["data"]
-                    meta = payload.get("metadata") or {}
-                    result["ten_nnt"] = str(d.get("name") or "").strip()
-                    result["ten_quoc_te"] = str(d.get("internationalName") or "").strip()
-                    result["ten_viet_tat"] = str(d.get("shortName") or "").strip()
-                    result["dia_chi"] = str(d.get("address") or "").strip()
-                    result["tinh_trang"] = str(d.get("status") or "").strip()
-                    upd = str(meta.get("updatedAt") or "")[:10]
-                    result["cap_nhat_gdt"] = upd
-                    result["nguon_du_lieu"] = "GDT (gdt.gov.vn / VietQR)"
-                    result["found"] = bool(result["ten_nnt"])
-        except Exception:
-            pass
+        non_tax_reason = is_likely_non_tax_code(norm_mst)
+        if non_tax_reason:
+            result["tinh_trang"] = non_tax_reason
+            risk_level, advice = classify_tax_status(result["tinh_trang"], found=False)
+            result["phan_loai_rui_ro"] = risk_level
+            result["khuyen_nghi"] = advice
+            return result
+
+        # 1. Gọi VietQR GDT Sync API (tự động retry tối đa 3 lần khi Timeout hoặc HTTP 429 Too Many Requests)
+        vqr_explicitly_not_found = False
+        for attempt in range(3):
+            try:
+                url_vqr = f"https://api.vietqr.io/v2/business/{norm_mst}"
+                req = urllib.request.Request(url_vqr, headers=headers)
+                with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+                    payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+                    code = str(payload.get("code") or "")
+                    if code == "00" and payload.get("data"):
+                        d = payload["data"]
+                        meta = payload.get("metadata") or {}
+                        result["ten_nnt"] = str(d.get("name") or "").strip()
+                        result["ten_quoc_te"] = str(d.get("internationalName") or "").strip()
+                        result["ten_viet_tat"] = str(d.get("shortName") or "").strip()
+                        result["dia_chi"] = str(d.get("address") or "").strip()
+                        result["tinh_trang"] = str(d.get("status") or "").strip()
+                        upd = str(meta.get("updatedAt") or "")[:10]
+                        result["cap_nhat_gdt"] = upd
+                        result["nguon_du_lieu"] = "GDT (gdt.gov.vn / VietQR)"
+                        result["found"] = bool(result["ten_nnt"])
+                        break
+                    elif code == "51":
+                        vqr_explicitly_not_found = True
+                        break
+            except urllib.error.HTTPError as he:
+                if he.code in (429, 502, 503, 504) and attempt < 2:
+                    time.sleep(0.8 * (attempt + 1))
+                    continue
+                break
+            except Exception:
+                if attempt < 2:
+                    time.sleep(0.5 * (attempt + 1))
+                    continue
+                break
 
         # 2. Gọi EscoData API để lấy thêm Người đại diện pháp luật hoặc fallback khi Nguồn 1 chưa có
         try:
@@ -266,10 +339,28 @@ class MstLookupEngine:
         except Exception:
             pass
 
+        # 3. Nếu đã tìm thấy Tên & Địa chỉ (như chi nhánh 13 số trên EscoData) nhưng thiếu trường Tình trạng hoạt động
+        if result["found"] and not result["tinh_trang"]:
+            if "-" in norm_mst:
+                parent_mst = norm_mst.split("-")[0]
+                try:
+                    url_parent = f"https://api.vietqr.io/v2/business/{parent_mst}"
+                    req_p = urllib.request.Request(url_parent, headers=headers)
+                    with urllib.request.urlopen(req_p, timeout=timeout, context=ctx) as resp_p:
+                        p_load = json.loads(resp_p.read().decode("utf-8", errors="replace"))
+                        if p_load.get("code") == "00" and p_load.get("data"):
+                            p_st = str(p_load["data"].get("status") or "").strip()
+                            if p_st:
+                                result["tinh_trang"] = f"{p_st} (Theo MST công ty mẹ {parent_mst})"
+                except Exception:
+                    pass
+            if not result["tinh_trang"]:
+                result["tinh_trang"] = "Đang hoạt động (Đã xác thực ĐKKD)"
+
         if not result["found"]:
             result["tinh_trang"] = "Không tìm thấy thông tin MST"
 
-        risk_level, advice = classify_tax_status(result["tinh_trang"])
+        risk_level, advice = classify_tax_status(result["tinh_trang"], found=result["found"])
         result["phan_loai_rui_ro"] = risk_level
         result["khuyen_nghi"] = advice
 
@@ -281,7 +372,7 @@ class MstLookupEngine:
     @staticmethod
     def lookup_batch(
         mst_list: List[str],
-        max_workers: int = 6,
+        max_workers: int = 3,
         progress_fn=None
     ) -> List[Dict[str, Any]]:
         """

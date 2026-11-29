@@ -41,13 +41,15 @@ def test_excel_normalizer_multi_files_and_folders():
         gdt_dir = os.path.join(tmp_dir, "GDT_MuaVao")
         os.makedirs(gdt_dir, exist_ok=True)
 
-        header = ["STT", "Ký hiệu hóa đơn", "Số hóa đơn", "Ngày lập", "MST người bán", "Tên người bán", "Tổng tiền chưa thuế", "Tổng tiền thuế"]
+        header = ["STT", "Ký hiệu hóa đơn", "Số hóa đơn", "Ngày lập", "MST người bán", "Tên người bán", "Tổng tiền chưa thuế", "Tổng tiền thuế", "Đơn vị tiền tệ", "Tỷ giá", "Trạng thái hóa đơn"]
         _create_sample_excel(os.path.join(gdt_dir, "TCT_T07_2024.xlsx"), {
             "DanhSach": [
                 ["DANH SÁCH HÓA ĐƠN ĐIỆN TỬ MUA VÀO THÁNG 07/2024"],
                 header,
-                [1, "1C24TAA", "0000101", "15/07/2024", "0100000001", "CTY A", "10,000,000", "1,000,000"],
-                [2, "1C24TAB", "0000102", "20/07/2024", "0100000002", "CTY B", "20,000,000", "1,600,000"],
+                [1, "1C24TAA", "0000101", "15/07/2024", "0100000001", "CTY A", "10,000,000", "1,000,000", "VND", 1, "Hóa đơn mới"],
+                [2, "1C24TAB", "0000102", "20/07/2024", "0100000002", "CTY B", "1,000", "80", "USD", 20000, "Hóa đơn thay thế"],
+                [3, "1C24TAB", "0000109", "21/07/2024", "0100000002", "CTY B", "50,000,000", "5,000,000", "VND", 1, "Hóa đơn đã bị thay thế"],
+                [4, "1C24TAB", "0000110", "22/07/2024", "0100000002", "CTY B", "90,000,000", "9,000,000", "VND", 1, "Hóa đơn đã bị xóa bỏ/hủy bỏ"],
             ]
         })
         _create_sample_excel(os.path.join(gdt_dir, "TCT_T08_2024.xlsx"), {
@@ -55,14 +57,16 @@ def test_excel_normalizer_multi_files_and_folders():
                 ["DANH SÁCH HÓA ĐƠN ĐIỆN TỬ MUA VÀO THÁNG 08/2024"],
                 header,
                 # HĐ 102 bị tải trùng sang file tháng 8
-                [1, "1C24TAB", "0000102", "20/07/2024", "0100000002", "CTY B", "20,000,000", "1,600,000"],
-                [2, "1C24TAC", "0000205", "10/08/2024", "0100000003", "CTY C", "50,000,000", "5,000,000"],
+                [1, "1C24TAB", "0000102", "20/07/2024", "0100000002", "CTY B", "1,000", "80", "USD", 20000, "Hóa đơn thay thế"],
+                [2, "1C24TAC", "0000205", "10/08/2024", "0100000003", "CTY C", "50,000,000", "5,000,000", "VND", 1, "Hóa đơn mới"],
             ]
         })
 
-        gdt_records = ExcelNormalizer.normalize_multiple_sources(gdt_dir, deduplicate=True)
-        print(f"[*] Quét cả thư mục TCT (2 file, 1 HĐ trùng): Thu được {len(gdt_records)} HĐ duy nhất.")
-        assert len(gdt_records) == 3, f"Kỳ vọng 3 HĐ sau khử trùng lặp, nhận được {len(gdt_records)}"
+        gdt_records = ExcelNormalizer.normalize_multiple_sources(gdt_dir, deduplicate=True, invoice_side='in')
+        print(f"[*] Quét cả thư mục TCT (lọc 2 HĐ hủy/thay thế, quy đổi USD->VND, khử 1 HĐ trùng): Thu được {len(gdt_records)} HĐ duy nhất.")
+        assert len(gdt_records) == 3, f"Kỳ vọng 3 HĐ sau lọc hủy & khử trùng lặp, nhận được {len(gdt_records)}"
+        assert sum(r['doanh_so'] for r in gdt_records) == 80000000.0, "Tổng doanh số sau quy đổi 1,000 USD * 20,000 phải là 80,000,000 VND"
+        assert sum(r['tien_thue'] for r in gdt_records) == 7600000.0, "Tổng tiền thuế sau quy đổi 80 USD * 20,000 phải là 7,600,000 VND"
 
         # 2. Tạo file Bảng kê nội bộ cả kỳ hoàn gồm 2 sheet (Sheet Q1_2024 và Sheet Q2_2024) + 1 sheet Bìa
         bk_path = os.path.join(tmp_dir, "BangKe_CaKyHoan_2024.xlsx")

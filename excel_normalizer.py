@@ -4,11 +4,12 @@ excel_normalizer.py
 -------------------
 Module chuẩn hóa thông minh mọi định dạng file Excel bảng kê hóa đơn / dữ liệu thuế:
 - Hỗ trợ chọn 1 file, NHIỀU file cùng lúc, hoặc chọn CẢ THƯ MỤC (quét đệ quy thư mục con).
-- Quét toàn bộ các sheet có dữ liệu hóa đơn trong 1 workbook (VD: bảng kê nhiều kỳ/nhiều năm chia theo từng sheet Tháng/Quý/Năm).
-- Đọc đa định dạng (.xlsx, .xls BIFF8, HTML-xls, XML-xls, TSV/CSV) thông qua `tabular_reader`.
-- Tự động dò dòng tiêu đề (Header auto-detection) kể cả dòng trống, tiêu đề gộp 2-3 tầng.
-- Nhận diện cột linh hoạt (Số HĐ, Ký hiệu, Ngày HĐ, MST, Tên đối tác, Doanh số, Thuế suất, Tiền thuế, Diễn giải...).
-- Tự động khử trùng lặp khi người dùng nạp chồng các file xuất trùng khoảng thời gian từ TCT.
+- Quét thông minh các sheet trong workbook:
+  + Nếu chọn cùng 1 file Excel tổng hợp (như file Phân tích hoàn thuế có cả sheet Mua vào, Bán ra, Hải quan, Danh bạ),
+    tự động lọc đúng sheet theo `invoice_side` ('in' = Mua vào, 'out' = Bán ra) để không bao giờ gộp nhầm sheet Bán ra vào Mua vào.
+- Tự động loại bỏ Hóa đơn đã hủy, Hóa đơn đã bị xóa bỏ/hủy bỏ, Hóa đơn đã bị thay thế (lọc cả trên cột `Trạng thái hóa đơn` và `Kết quả kiểm tra hóa đơn`).
+- Tự động quy đổi Ngoại tệ (USD, EUR, JPY...) sang VND theo cột `Đơn vị tiền tệ` và `Tỷ giá` trên HĐĐT TCT (hoặc tỷ giá ghi trong diễn giải).
+- Tự động cộng gộp các hóa đơn có nhiều dòng mặt hàng (cùng Ký hiệu + Số HĐ + Ngày + MST trong cùng 1 sheet) thành 1 bản ghi hóa đơn tổng hợp trước khi đối chiếu với Bảng kê.
 """
 
 import os
@@ -18,31 +19,51 @@ from typing import Dict, List, Any, Optional, Tuple, Union
 
 from tabular_reader import read_tabular_sheets
 
-# Từ khóa nhận diện các trường thông tin chuẩn (chữ thường, không dấu/có dấu)
+# Từ khóa nhận diện các trường thông tin chuẩn (chữ thường)
 COLUMN_KEYWORDS = {
     'ky_hieu': [
+        'ký hiệu mẫu số hóa đơn-ký hiệu hóa đơn',
         'ký hiệu hoá đơn', 'ký hiệu hóa đơn', 'ky hieu hoa don', 'ký hiệu hđ', 'ky hieu hd', 
-        'mẫu số - ký hiệu', 'mẫu số', 'ký hiệu', 'serial'
+        'mẫu số - ký hiệu', 'ký hiệu', 'serial'
+    ],
+    'mau_so': [
+        'ký hiệu mẫu số', 'mẫu số hóa đơn', 'mẫu số', 'mau so'
     ],
     'so_hd': [
-        'số hoá đơn', 'số hóa đơn', 'so hoa don', 'số hđ', 'so hd', 'shđ', 'shd', 'inv no', 'invoice no', 'số cừ', 'so cu'
+        'số hoá đơn', 'số hóa đơn', 'so hoa don', 'số hđ', 'so hd', 'shđ', 'shd', 'inv no', 'invoice no', 'số cừ', 'so cu', 'số'
     ],
     'ngay_hd': [
-        'ngày hóa đơn', 'ngay hoa don', 'ngày hđ', 'ngay hd', 'ngày lập', 'ngay lap', 
-        'ngày phát hành', 'ngay phat hanh', 'ngày chứng từ', 'ngay chung tu', 'inv date', 'date'
+        'ngày lập hóa đơn', 'ngày hóa đơn', 'ngay hoa don', 'ngày hđ', 'ngay hd', 'ngày lập', 'ngay lap', 
+        'ngày phát hành', 'ngay phat hanh', 'ngày chứng từ', 'ngay chung tu', 'ngày, tháng, năm', 'inv date', 'date'
+    ],
+    'mst_ban': [
+        'mst người bán/mst người xuất hàng', 'mã số thuế người bán', 'ma so thue nguoi ban',
+        'mst người bán', 'mst ncc', 'mã số thuế ncc'
+    ],
+    'mst_mua': [
+        'mst người mua/mst người nhận hàng', 'mã số thuế người mua', 'ma so thue nguoi mua',
+        'mst người mua', 'mst khách hàng'
     ],
     'mst': [
         'mã số thuế người bán', 'ma so thue nguoi ban', 'mã số thuế người mua', 'ma so thue nguoi mua',
+        'mst người bán/mst người xuất hàng', 'mst người mua/mst người nhận hàng',
         'mã số thuế', 'ma so thue', 'mst người bán', 'mst người mua', 'mst', 'tax code'
+    ],
+    'ten_ban': [
+        'tên người bán/tên người xuất hàng', 'tên người bán', 'ten nguoi ban', 'tên nhà cung cấp', 'người bán'
+    ],
+    'ten_mua': [
+        'tên người mua/tên người nhận hàng', 'tên người mua', 'ten nguoi mua', 'tên khách hàng', 'người mua'
     ],
     'ten_doi_tac': [
         'tên người bán', 'ten nguoi ban', 'tên người mua', 'ten nguoi mua', 
+        'tên người bán/tên người xuất hàng', 'tên người mua/tên người nhận hàng',
         'tên đối tác', 'ten doi tac', 'tên nnt', 'ten nnt', 'tên đơn vị', 'ten don vi',
-        'tên khách hàng', 'tên nhà cung cấp', 'tên cty', 'tên công ty', 'vendor', 'customer'
+        'tên khách hàng', 'tên nhà cung cấp', 'người bán', 'người mua', 'tên cty', 'tên công ty', 'vendor', 'customer'
     ],
     'dien_giai': [
-        'tên hàng hóa dịch vụ', 'ten hang hoa dich vu', 'tên hàng hóa, dịch vụ',
-        'mặt hàng', 'mat hang', 'diễn giải', 'dien giai', 'nội dung', 'noi dung',
+        'tên hàng hóa, dịch vụ', 'tên hàng hóa dịch vụ', 'ten hang hoa dich vu', 'tên hàng hóa-dịch vụ',
+        'mặt hàng', 'mat hang', 'diễn giải', 'dien giai', 'nội dung', 'noi dung', 'mô tả 2', 'mô tả',
         'hàng hóa', 'hang hoa', 'description', 'item'
     ],
     'doanh_so': [
@@ -52,7 +73,7 @@ COLUMN_KEYWORDS = {
         'giá trị hhdv', 'doanh thu', 'doanh so mua', 'doanh số mua', 'doanh so', 'thành tiền', 'thanh tien', 'amount', 'net amount'
     ],
     'thue_suat': [
-        'thuế suất (%)', 'thuế suất', 'thue suat', 'ts (%)', 'ts', 'vat rate', 'rate'
+        'thuế suất thuế gtgt (%)', 'thuế suất (%)', 'thuế suất', 'thue suat', 'ts (%)', 'ts', 'vat rate', 'rate'
     ],
     'tien_thue': [
         'tổng tiền thuế', 'tong tien thue',
@@ -63,16 +84,84 @@ COLUMN_KEYWORDS = {
         'tổng tiền thanh toán', 'tong tien thanh toan',
         'tổng cộng', 'tong cong', 'tổng thanh toán', 'tong thanh toan', 'tổng tiền', 'tong tien', 'total'
     ],
+    'don_vi_tien_te': [
+        'đơn vị tiền tệ', 'don vi tien te', 'loại tiền', 'loai tien', 'tiền tệ', 'currency'
+    ],
+    'ty_gia': [
+        'tỷ giá', 'ty gia', 'tỉ giá', 'exchange rate', 'ex rate'
+    ],
     'ky_ke_khai': [
         'kì kê khai', 'ki ke khai', 'kỳ kê khai', 'ky ke khai', 'note tháng/năm', 'note thang/nam',
         'kỳ thuế', 'ky thue', 'tháng/năm', 'thang/nam', 'period'
     ],
     'trang_thai_hd': [
-        'trạng thái hóa đơn', 'trang thai hoa don', 'trạng thái hđ', 'tình trạng hóa đơn'
+        'trạng thái hóa đơn', 'trang thai hoa don', 'trạng thái hđ', 'tình trạng hóa đơn', 'trạng thái'
+    ],
+    'ket_qua_kiem_tra_hd': [
+        'kết quả kiểm tra hóa đơn', 'ket qua kiem tra hoa don', 'kết quả kiểm tra'
     ]
 }
 
 SUPPORTED_TABULAR_EXTS = ('.xlsx', '.xls', '.csv')
+
+# Các từ khóa trạng thái hóa đơn KHÔNG còn hiệu lực (Hủy / Xóa bỏ / Đã bị thay thế)
+CANCELLED_OR_REPLACED_KEYWORDS = (
+    'đã hủy', 'da huy',
+    'hóa đơn hủy', 'hoa don huy',
+    'hủy bỏ', 'huy bo',
+    'xóa bỏ', 'xoa bo',
+    'đã bị xóa', 'da bi xoa',
+    'đã bị hủy', 'da bi huy',
+    'đã bị thay thế', 'da bi thay the',
+    'bị thay thế', 'bi thay the',
+    'bị điều chỉnh',  # Lưu ý: 'Hóa đơn thay thế' là HĐ mới đang hiệu lực, còn 'Hóa đơn đã bị thay thế' là HĐ cũ hết hiệu lực
+    'không còn giá trị',
+)
+
+
+def is_inactive_invoice_status(status_text: str, check_result_text: str = "") -> bool:
+    """
+    Kiểm tra xem hóa đơn có thuộc diện ĐÃ HỦY / XÓA BỎ / ĐÃ BỊ THAY THẾ hay không.
+    Phân biệt rõ:
+    - 'Hóa đơn mới', 'Hóa đơn thay thế', 'Hóa đơn điều chỉnh' -> ĐANG HIỆU LỰC (False)
+    - 'Hóa đơn đã bị thay thế', 'Hóa đơn đã bị xóa bỏ/hủy bỏ', 'Hóa đơn đã hủy' -> HẾT HIỆU LỰC (True)
+    """
+    combined = f"{status_text or ''} | {check_result_text or ''}".strip().lower()
+    if not combined or combined == '|':
+        return False
+    for kw in CANCELLED_OR_REPLACED_KEYWORDS:
+        if kw in combined:
+            return True
+    return False
+
+
+def should_skip_sheet_by_side(sheet_name: str, invoice_side: Optional[str]) -> bool:
+    """
+    Khi người dùng chọn 1 file Excel tổng hợp có nhiều sheet (VD: `HDDT VAO`, `HĐ DR`, `BK02`, `TO KHAI HQ`, `DANH BA`),
+    lọc bỏ các sheet chắc chắn không thuộc chiều đang đối chiếu (`invoice_side`: 'in' hoặc 'out').
+    """
+    if not invoice_side:
+        return False
+    s = (sheet_name or "").strip().lower()
+
+    # Luôn bỏ qua các sheet phi hóa đơn GTGT nội địa/HĐĐT trong file tổng hợp hoàn thuế
+    non_invoice_sheets = (
+        'danh ba', 'danh bạ', 'to khai hq', 'tờ khai hq', 'tk hai quan', 'hải quan',
+        'bk02', 'loai hinh xk', 'pt len bb', 'nguon_phap_ly', 'tong_quan', 'can_kiem_tra'
+    )
+    if any(k in s for k in non_invoice_sheets):
+        return True
+
+    out_markers = ('ban ra', 'bán ra', 'đầu ra', 'dau ra', 'hđ dr', 'hd dr', 'hddt ra', 'bk br', 'bk ban')
+    in_markers = ('mua vao', 'mua vào', 'đầu vào', 'dau vao', 'hddt vao', 'hđđt vào', 'ht1', 'bk mv', 'bk mua')
+
+    if invoice_side == 'in':
+        if any(m in s for m in out_markers):
+            return True
+    elif invoice_side == 'out':
+        if any(m in s for m in in_markers):
+            return True
+    return False
 
 
 def clean_str(val: Any) -> str:
@@ -228,89 +317,127 @@ def clean_invoice_num(val: Any) -> str:
     return s
 
 
+def normalize_ky_hieu(ky_hieu: str, mau_so: str = "") -> str:
+    """
+    Chuẩn hóa ký hiệu hóa đơn để khớp giữa TCT ('1C24TAA') và Bảng kê nội bộ ('C24TAA' + mẫu số '1'):
+    - Bỏ dấu gạch chéo '/' hoặc gạch ngang '-' (VD: 'GN/21E' -> 'GN21E')
+    - Nếu ký hiệu bắt đầu bằng 'C' hoặc 'K' (6 ký tự, thiếu số '1' hoặc '2' mẫu số ở đầu) và có mẫu số '1'/'2' -> ghép mẫu số vào.
+    """
+    kh = re.sub(r'[\s/\-_]', '', str(ky_hieu or '').strip().upper())
+    ms = str(mau_so or '').strip()
+    if re.fullmatch(r'\d+\.0', ms):
+        ms = ms[:-2]
+    if kh and len(kh) == 6 and kh[0] in ('C', 'K') and ms in ('1', '2'):
+        kh = ms + kh
+    return kh
+
+
 def detect_headers(rows: List[List[Any]]) -> Tuple[int, Dict[str, int], int]:
     """
     Tự động dò dòng tiêu đề:
-    Thử kiểm tra cả dòng đơn và ghép 2 dòng liên tiếp.
+    Thử kiểm tra cả dòng đơn, ghép 2 dòng liên tiếp (r, r+1) và ghép 2 dòng cách 1 dòng trống (r, r+2 - như Book1 Sheet1).
     Trả về: (data_start_row, best_mapping, best_score)
     """
     best_score = -1
-    best_row_idx = 0
+    best_data_start = 1
     best_mapping: Dict[str, int] = {}
-    is_two_line = False
     
     max_scan = min(25, len(rows))
     for r in range(max_scan):
-        curr_row = [clean_str(c).lower() for c in rows[r]]
-        next_row = [clean_str(c).lower() for c in rows[r+1]] if r + 1 < len(rows) else []
-        
-        for test_mode in ['single', 'double']:
-            if test_mode == 'double' and r + 1 >= len(rows):
-                continue
-                
+        curr_row = [re.sub(r'\s+', ' ', clean_str(c).lower()) for c in rows[r]]
+        if not any(curr_row):
+            continue
+
+        # Các ứng viên dòng tiêu đề phụ bên dưới (dòng liền kề r+1 hoặc cách 1 dòng trống r+2)
+        candidate_modes = [('single', r, [])]
+        if r + 1 < len(rows):
+            r1 = [re.sub(r'\s+', ' ', clean_str(c).lower()) for c in rows[r + 1]]
+            candidate_modes.append(('double_1', r + 1, r1))
+        if r + 2 < len(rows):
+            r2 = [re.sub(r'\s+', ' ', clean_str(c).lower()) for c in rows[r + 2]]
+            candidate_modes.append(('double_2', r + 2, r2))
+
+        for mode_name, last_hdr_row, sub_row in candidate_modes:
             mapping: Dict[str, int] = {}
             col_assigned = set()
-            
-            num_cols = max(len(curr_row), len(next_row)) if test_mode == 'double' else len(curr_row)
-            
+            num_cols = max(len(curr_row), len(sub_row)) if sub_row else len(curr_row)
+
             priority_fields = [
-                'ky_hieu', 'so_hd', 'ngay_hd', 'doanh_so', 'tien_thue', 
-                'mst', 'dien_giai', 'thue_suat', 'tong_tien', 'ten_doi_tac', 'ky_ke_khai', 'trang_thai_hd'
+                'ky_hieu', 'mau_so', 'so_hd', 'ngay_hd', 'doanh_so', 'tien_thue',
+                'don_vi_tien_te', 'ty_gia', 'trang_thai_hd', 'ket_qua_kiem_tra_hd',
+                'mst_ban', 'mst_mua', 'mst', 'ten_ban', 'ten_mua', 'ten_doi_tac',
+                'dien_giai', 'thue_suat', 'tong_tien', 'ky_ke_khai'
             ]
-            
+
             for field in priority_fields:
                 kw_list = COLUMN_KEYWORDS[field]
+                # Ưu tiên 1: Khớp chính xác (kw == target) trên tất cả các cột trước
+                found_col = None
                 for col_idx in range(num_cols):
                     if col_idx in col_assigned:
                         continue
                     c1 = curr_row[col_idx] if col_idx < len(curr_row) else ''
-                    c2 = next_row[col_idx] if (test_mode == 'double' and col_idx < len(next_row)) else ''
-                    combined = f"{c1} {c2}".strip()
-                    
-                    target = combined if test_mode == 'double' else c1
-                    if not target:
-                        continue
-                        
-                    matched = False
+                    c2 = sub_row[col_idx] if (sub_row and col_idx < len(sub_row)) else ''
+                    targets = [t for t in (f"{c1} {c2}".strip(), c2, c1) if t]
                     for kw in kw_list:
-                        if kw == target or target.startswith(kw) or kw in target:
-                            matched = True
+                        if any(kw == t for t in targets):
+                            found_col = col_idx
                             break
-                    if matched:
-                        mapping[field] = col_idx
-                        col_assigned.add(col_idx)
+                    if found_col is not None:
                         break
-                        
+
+                # Ưu tiên 2: Khớp chứa cụm từ khóa (kw in target) với từ khóa dài >= 4 ký tự
+                if found_col is None:
+                    for col_idx in range(num_cols):
+                        if col_idx in col_assigned:
+                            continue
+                        c1 = curr_row[col_idx] if col_idx < len(curr_row) else ''
+                        c2 = sub_row[col_idx] if (sub_row and col_idx < len(sub_row)) else ''
+                        targets = [t for t in (f"{c1} {c2}".strip(), c2, c1) if t]
+                        for kw in kw_list:
+                            if len(kw) < 3:
+                                continue
+                            if any(kw == t or t.startswith(kw) or kw in t for t in targets):
+                                found_col = col_idx
+                                break
+                        if found_col is not None:
+                            break
+
+                if found_col is not None:
+                    mapping[field] = found_col
+                    col_assigned.add(found_col)
+
             score = 0
             if 'so_hd' in mapping: score += 4
             if 'ngay_hd' in mapping: score += 4
             if 'doanh_so' in mapping: score += 4
             if 'tien_thue' in mapping: score += 4
             if 'ky_hieu' in mapping: score += 2
-            if 'mst' in mapping: score += 2
+            if 'mst' in mapping or 'mst_ban' in mapping or 'mst_mua' in mapping: score += 2
             if 'dien_giai' in mapping: score += 2
             if 'thue_suat' in mapping: score += 1
-            
+            if 'trang_thai_hd' in mapping: score += 2
+            if 'don_vi_tien_te' in mapping: score += 1
+            if 'ty_gia' in mapping: score += 1
+
             if score > best_score:
                 best_score = score
-                best_row_idx = r
+                best_data_start = last_hdr_row + 1
                 best_mapping = mapping
-                is_two_line = (test_mode == 'double')
-                
-    data_start_row = best_row_idx + (2 if is_two_line else 1)
-    return data_start_row, best_mapping, best_score
+
+    # Nếu dòng ngay sau header là dòng đánh số thứ tự cột (1, 2, 3, 4, 5...) theo mẫu 01-1/HT thì nhảy qua
+    if best_data_start < len(rows):
+        check_r = [clean_str(c) for c in rows[best_data_start] if c is not None and clean_str(c) != '']
+        if len(check_r) >= 5 and all(c.isdigit() for c in check_r[:6]):
+            best_data_start += 1
+
+    return best_data_start, best_mapping, best_score
 
 
 def resolve_input_paths(
     path_or_paths: Union[str, List[str]],
     extensions: Tuple[str, ...] = SUPPORTED_TABULAR_EXTS
 ) -> List[str]:
-    """
-    Giải phân giải đầu vào linh hoạt:
-    - Chuỗi ngăn cách bởi dấu `;` hoặc xuống dòng (nhiều file/thư mục).
-    - Đường dẫn tới 1 file cụ thể.
-    - Đường dẫn tới 1 thư mục (tự động quét đệ quy lấy tất cả file có đuôi phù hợp, bỏ qua file tạm `~$`).
-    """
     if not path_or_paths:
         return []
     if isinstance(path_or_paths, str):
@@ -346,28 +473,37 @@ class ExcelNormalizer:
     def _normalize_rows(
         all_raw_rows: List[List[Any]],
         source_file: str = "",
-        source_sheet: str = ""
+        source_sheet: str = "",
+        invoice_side: Optional[str] = None,
+        aggregate_same_invoice: bool = True
     ) -> List[Dict[str, Any]]:
         if not all_raw_rows:
             return []
             
         start_row, col_map, score = detect_headers(all_raw_rows)
-        # Nếu sheet không có cột Số HĐ và điểm nhận diện quá thấp -> sheet bìa/tổng hợp không phải bảng kê HĐ
         if score < 6 or ('so_hd' not in col_map and 'doanh_so' not in col_map):
             return []
-        
-        if 'mst' not in col_map and all_raw_rows[0]:
-            for c_idx in range(len(all_raw_rows[0])):
-                sample_vals = [
-                    str(all_raw_rows[r][c_idx] or '').strip()
-                    for r in range(start_row, min(start_row + 10, len(all_raw_rows)))
-                    if c_idx < len(all_raw_rows[r])
-                ]
-                if any('mst' in v.lower() or (v.isdigit() and len(v) in (10, 13)) for v in sample_vals):
-                    col_map['mst'] = c_idx
-                    break
 
-        normalized_records = []
+        # Xác định cột MST đối tác và Tên đối tác phù hợp theo chiều Mua vào ('in') hay Bán ra ('out')
+        if invoice_side == 'in':
+            mst_col = col_map.get('mst_ban', col_map.get('mst', col_map.get('mst_mua')))
+            ten_col = col_map.get('ten_ban', col_map.get('ten_doi_tac', col_map.get('ten_mua')))
+        elif invoice_side == 'out':
+            mst_col = col_map.get('mst_mua', col_map.get('mst', col_map.get('mst_ban')))
+            ten_col = col_map.get('ten_mua', col_map.get('ten_doi_tac', col_map.get('ten_ban')))
+        else:
+            mst_col = col_map.get('mst', col_map.get('mst_ban', col_map.get('mst_mua')))
+            ten_col = col_map.get('ten_doi_tac', col_map.get('ten_ban', col_map.get('ten_mua')))
+
+        if mst_col is not None:
+            col_map['mst_effective'] = mst_col
+        if ten_col is not None:
+            col_map['ten_effective'] = ten_col
+
+        normalized_records: List[Dict[str, Any]] = []
+        skipped_cancelled = 0
+        converted_fx_count = 0
+
         for r_idx in range(start_row, len(all_raw_rows)):
             row = all_raw_rows[r_idx]
             if not row or not any(row):
@@ -388,9 +524,11 @@ class ExcelNormalizer:
             if any(kw in first_cols_text for kw in ['tổng cộng', 'tong cong', 'tổng số', 'tong so', 'tổng tiền', 'cộng nhóm']):
                 continue
                 
-            # Bỏ qua hóa đơn đã hủy nếu cột trạng thái HĐ ghi rõ đã hủy
-            trang_thai_hd = clean_str(get_val('trang_thai_hd')).lower()
-            if any(h in trang_thai_hd for h in ['đã hủy', 'da huy', 'hóa đơn hủy', 'hoa don huy']):
+            # 1. LỌC HÓA ĐƠN HỦY / XÓA BỎ / ĐÃ BỊ THAY THẾ
+            trang_thai_hd = clean_str(get_val('trang_thai_hd'))
+            ket_qua_kt = clean_str(get_val('ket_qua_kiem_tra_hd'))
+            if is_inactive_invoice_status(trang_thai_hd, ket_qua_kt):
+                skipped_cancelled += 1
                 continue
 
             so_hd = clean_invoice_num(so_hd_raw)
@@ -400,16 +538,15 @@ class ExcelNormalizer:
             
             if not so_hd and not dt_str and doanh_so == 0 and tien_thue == 0:
                 continue
-            # Nếu không có số HĐ và không có ngày HĐ (chỉ là dòng tiểu mục/tổng phụ) -> bỏ qua
             if not so_hd and not dt_str:
                 continue
                 
-            mst = clean_str(get_val('mst'))
+            mst = clean_str(get_val('mst_effective'))
             if re.fullmatch(r'\d+\.0', mst):
                 mst = mst[:-2]
-            ten_dt = clean_str(get_val('ten_doi_tac'))
+            ten_dt = clean_str(get_val('ten_effective'))
             dien_giai = clean_str(get_val('dien_giai'))
-            ky_hieu = clean_str(get_val('ky_hieu'))
+            ky_hieu = normalize_ky_hieu(clean_str(get_val('ky_hieu')), clean_str(get_val('mau_so')))
             
             raw_ts = get_val('thue_suat')
             ts_float, ts_text = parse_tax_rate(raw_ts)
@@ -417,8 +554,27 @@ class ExcelNormalizer:
             
             if not ky_ke_khai and dt_obj:
                 ky_ke_khai = f"T{dt_obj.month:02d}/{dt_obj.year}"
-                
-            # Nếu file không có cột thuế suất nhưng có doanh số & tiền thuế -> suy luận thuế suất thực tế
+
+            # 2. QUY ĐỔI NGOẠI TỆ (USD / EUR / JPY...) SANG VND THEO TỶ GIÁ TRÊN HÓA ĐƠN
+            curr_unit = clean_str(get_val('don_vi_tien_te')).upper()
+            ty_gia = parse_number(get_val('ty_gia'))
+            orig_currency = curr_unit or 'VND'
+            orig_doanh_so = doanh_so
+
+            if curr_unit and curr_unit not in ('VND', 'VNĐ', 'ĐỒNG', '') and ty_gia > 1.0:
+                doanh_so = round(doanh_so * ty_gia)
+                tien_thue = round(tien_thue * ty_gia)
+                converted_fx_count += 1
+                dien_giai = f"[{curr_unit} {orig_doanh_so:,.2f} x TG {ty_gia:,.0f}] {dien_giai}".strip()
+            elif not curr_unit and ty_gia > 100.0 and 0 < doanh_so < 10000000:
+                doanh_so = round(doanh_so * ty_gia)
+                tien_thue = round(tien_thue * ty_gia)
+                converted_fx_count += 1
+                dien_giai = f"[Ngoại tệ {orig_doanh_so:,.2f} x TG {ty_gia:,.0f}] {dien_giai}".strip()
+
+            # Khi file không có cột Tiền thuế GTGT riêng (chỉ có cột Thành tiền + cột Thuế suất %):
+            # Tính tiền thuế của từng dòng = round(doanh_so * ts_float) trước khi gộp nhiều dòng mặt hàng cùng HĐ
+            has_tien_thue_col = ('tien_thue' in col_map)
             if raw_ts is None or str(raw_ts).strip() == '':
                 if doanh_so > 0 and tien_thue > 0:
                     ratio = tien_thue / doanh_so
@@ -430,7 +586,7 @@ class ExcelNormalizer:
                         ts_float, ts_text = 0.10, '10%'
                 elif doanh_so > 0 and tien_thue == 0:
                     ts_float, ts_text = 0.0, '0%'
-            elif tien_thue == 0 and doanh_so > 0 and ts_float > 0:
+            elif (not has_tien_thue_col or tien_thue == 0) and doanh_so > 0 and ts_float > 0:
                 tien_thue = round(doanh_so * ts_float)
                 
             rec = {
@@ -449,31 +605,61 @@ class ExcelNormalizer:
                 'thue_suat_text': ts_text,
                 'tien_thue': tien_thue,
                 'tong_tien': doanh_so + tien_thue,
-                'ky_ke_khai': ky_ke_khai
+                'ky_ke_khai': ky_ke_khai,
+                'trang_thai_hd': trang_thai_hd,
+                'currency': orig_currency,
+                'ty_gia': ty_gia if ty_gia > 0 else 1.0,
             }
             normalized_records.append(rec)
-            
+
+        # 3. GỘP CÁC DÒNG MẶT HÀNG CÙNG 1 HÓA ĐƠN (khi file xuất chi tiết từng dòng hàng hóa của cùng 1 số HĐ)
+        if aggregate_same_invoice and len(normalized_records) > 1:
+            grouped: Dict[Tuple[str, str, str, str], Dict[str, Any]] = {}
+            order_keys: List[Tuple[str, str, str, str]] = []
+            for rec in normalized_records:
+                so_clean = str(rec.get('so_hd', '')).strip().lstrip('0') or '0'
+                kh_clean = str(rec.get('ky_hieu', '')).strip().upper()
+                ngay_clean = str(rec.get('ngay_hd', '')).strip()
+                mst_clean = str(rec.get('mst', '')).strip()
+                g_key = (kh_clean, so_clean, ngay_clean, mst_clean)
+                if g_key not in grouped:
+                    grouped[g_key] = dict(rec)
+                    order_keys.append(g_key)
+                else:
+                    existing = grouped[g_key]
+                    existing['doanh_so'] = round(existing['doanh_so'] + rec['doanh_so'], 2)
+                    existing['tien_thue'] = round(existing['tien_thue'] + rec['tien_thue'], 2)
+                    existing['tong_tien'] = existing['doanh_so'] + existing['tien_thue']
+                    if rec['dien_giai'] and rec['dien_giai'] not in existing['dien_giai']:
+                        if len(existing['dien_giai']) < 250:
+                            existing['dien_giai'] = f"{existing['dien_giai']}; {rec['dien_giai']}".strip('; ')
+            normalized_records = [grouped[k] for k in order_keys]
+
         return normalized_records
 
     @staticmethod
-    def normalize_invoice_sheet(file_path: str, sheet_name: Optional[str] = None) -> List[Dict[str, Any]]:
-        """
-        Chuẩn hóa 1 file Excel/CSV.
-        - Nếu chỉ định `sheet_name`: chỉ đọc sheet đó.
-        - Nếu `sheet_name=None`: tự động quét TẤT CẢ các sheet trong workbook có bảng kê hóa đơn
-          (hữu ích khi kế toán lưu Bảng kê nhiều tháng/quý/năm trên nhiều sheet của cùng 1 file).
-        """
+    def normalize_invoice_sheet(
+        file_path: str,
+        sheet_name: Optional[str] = None,
+        invoice_side: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
         sheets_dict = read_tabular_sheets(file_path)
         fname = os.path.basename(file_path)
         if not sheets_dict:
             return []
 
         if sheet_name and sheet_name in sheets_dict:
-            return ExcelNormalizer._normalize_rows(sheets_dict[sheet_name], fname, sheet_name)
+            return ExcelNormalizer._normalize_rows(
+                sheets_dict[sheet_name], fname, sheet_name, invoice_side=invoice_side
+            )
 
         all_records: List[Dict[str, Any]] = []
         for sname, rows in sheets_dict.items():
-            recs = ExcelNormalizer._normalize_rows(rows, fname, sname)
+            if should_skip_sheet_by_side(sname, invoice_side):
+                continue
+            recs = ExcelNormalizer._normalize_rows(
+                rows, fname, sname, invoice_side=invoice_side
+            )
             all_records.extend(recs)
         return all_records
 
@@ -481,23 +667,18 @@ class ExcelNormalizer:
     def normalize_multiple_sources(
         path_or_paths: Union[str, List[str]],
         deduplicate: bool = True,
+        invoice_side: Optional[str] = None,
         log_fn=None
     ) -> List[Dict[str, Any]]:
-        """
-        Chuẩn hóa và gộp hóa đơn từ:
-        - 1 file đơn lẻ
-        - Nhiều file Excel/CSV được chọn cùng lúc (ngăn cách bởi `;`)
-        - Cả thư mục chứa hàng chục file HĐĐT tải từ TCT theo từng tháng/quý/năm hoặc bảng kê nhiều kỳ hoàn thuế.
-        """
         files = resolve_input_paths(path_or_paths, SUPPORTED_TABULAR_EXTS)
         all_records: List[Dict[str, Any]] = []
 
         for fp in files:
             fname = os.path.basename(fp)
             try:
-                recs = ExcelNormalizer.normalize_invoice_sheet(fp)
+                recs = ExcelNormalizer.normalize_invoice_sheet(fp, invoice_side=invoice_side)
                 if log_fn:
-                    log_fn(f"   + File [{fname}]: nạp {len(recs):,} dòng hóa đơn.")
+                    log_fn(f"   + File [{fname}]: nạp {len(recs):,} hóa đơn hợp lệ (đã lọc HĐ hủy/thay thế & quy đổi tỷ giá).")
                 all_records.extend(recs)
             except Exception as e:
                 if log_fn:
@@ -506,9 +687,6 @@ class ExcelNormalizer:
         if not deduplicate or not all_records:
             return all_records
 
-        # Khử trùng lặp chỉ khi CÙNG một dòng hóa đơn bị xuất trùng trong 2 file tải chồng ngày từ TCT
-        # Lưu ý: Một hóa đơn có thể có nhiều dòng mặt hàng/thuế suất trong cùng 1 file (khác row_index),
-        # nên chỉ coi là trùng nếu trùng (ky_hieu, so_hd, ngay_hd, mst, doanh_so, tien_thue) ở KHÁC file nguồn.
         unique_records: List[Dict[str, Any]] = []
         seen_cross_file = set()
         seen_cross_file_origin: Dict[Any, Tuple[str, str]] = {}
@@ -522,7 +700,6 @@ class ExcelNormalizer:
                 round(float(rec.get('tien_thue', 0)), 2),
             )
             origin = (rec.get('source_file', ''), rec.get('source_sheet', ''))
-            # Nếu đã gặp đúng hóa đơn này ở một file/sheet khác (do tải trùng khoảng ngày từ TCT)
             if sig in seen_cross_file and seen_cross_file_origin.get(sig) != origin:
                 continue
             if sig not in seen_cross_file:
