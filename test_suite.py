@@ -391,6 +391,124 @@ def test_output_rate_check_and_adj_37_38():
     print(">>> PASS: Kiểm tra nhân sai thuế suất bán ra & đối chiếu [37]/[38] hoạt động chính xác 100%.\n")
 
 
+def test_vat_rate_auditor_and_export():
+    print("=== 7. TEST SỔ TAY KIỂM TRA THUẾ SUẤT GTGT (8 KỲ CHÍNH SÁCH) & XUẤT EXCEL ===")
+    import datetime
+    import zipfile
+    import xml.etree.ElementTree as ET
+    from vat_rate_auditor import audit_invoice_records, audit_excel_sources
+    from excel_exporter import ReconciliationReportExporter
+
+    sample_records = [
+        # 1. Trước 01/02/2022 -> 10% (Đúng)
+        {
+            'so_hd': '0000101', 'ky_hieu': '1C21TAA', 'ngay_hd': '15/12/2021',
+            'ngay_hd_date': datetime.date(2021, 12, 15), 'mst': '0100000001',
+            'ten_doi_tac': 'NCC Gia Lap A', 'dien_giai': 'Phí vận chuyển hàng hóa',
+            'doanh_so': 10_000_000.0, 'thue_suat_float': 0.10, 'thue_suat_text': '10%',
+            'tien_thue': 1_000_000.0, 'source_file': 'sample.xlsx', 'source_sheet': 'Sheet1',
+        },
+        # 2. Kỳ NĐ 15/2022 (2022) - Vận chuyển nhưng kê 10% -> Sai - Đáng lẽ 8%, lệch +200,000
+        {
+            'so_hd': '0000102', 'ky_hieu': '1C22TAA', 'ngay_hd': '15/03/2022',
+            'ngay_hd_date': datetime.date(2022, 3, 15), 'mst': '0100000002',
+            'ten_doi_tac': 'NCC Gia Lap B', 'dien_giai': 'Cước vận chuyển nội địa',
+            'doanh_so': 10_000_000.0, 'thue_suat_float': 0.10, 'thue_suat_text': '10%',
+            'tien_thue': 1_000_000.0, 'source_file': 'sample.xlsx', 'source_sheet': 'Sheet1',
+        },
+        # 3. Khoảng chuyển tiếp 01/01-30/06/2023 -> 10% (Đúng)
+        {
+            'so_hd': '0000103', 'ky_hieu': '1C23TAA', 'ngay_hd': '20/04/2023',
+            'ngay_hd_date': datetime.date(2023, 4, 20), 'mst': '0100000003',
+            'ten_doi_tac': 'NCC Gia Lap C', 'dien_giai': 'Văn phòng phẩm giấy in A4',
+            'doanh_so': 5_000_000.0, 'thue_suat_float': 0.10, 'thue_suat_text': '10%',
+            'tien_thue': 500_000.0, 'source_file': 'sample.xlsx', 'source_sheet': 'Sheet1',
+        },
+        # 4. Kỳ NĐ 44/2023 - Viễn thông thuộc Phụ lục I -> giữ 10% (Đúng)
+        {
+            'so_hd': '0000104', 'ky_hieu': '1C23TBB', 'ngay_hd': '10/09/2023',
+            'ngay_hd_date': datetime.date(2023, 9, 10), 'mst': '0100000004',
+            'ten_doi_tac': 'NCC Gia Lap D', 'dien_giai': 'Cước internet cáp quang doanh nghiệp',
+            'doanh_so': 2_000_000.0, 'thue_suat_float': 0.10, 'thue_suat_text': '10%',
+            'tien_thue': 200_000.0, 'source_file': 'sample.xlsx', 'source_sheet': 'Sheet1',
+        },
+        # 5. Kỳ NĐ 94/2023 - Nước sạch sinh hoạt -> ưu tiên 5%, kê 10% -> Sai - Đáng lẽ 5%
+        {
+            'so_hd': '0000105', 'ky_hieu': '1C24TAA', 'ngay_hd': '12/02/2024',
+            'ngay_hd_date': datetime.date(2024, 2, 12), 'mst': '0100000005',
+            'ten_doi_tac': 'NCC Gia Lap E', 'dien_giai': 'Tiền nước sạch sinh hoạt tháng 02',
+            'doanh_so': 1_000_000.0, 'thue_suat_float': 0.10, 'thue_suat_text': '10%',
+            'tien_thue': 100_000.0, 'source_file': 'sample.xlsx', 'source_sheet': 'Sheet1',
+        },
+        # 6. Kỳ NĐ 72/2024 - Dịch vụ quảng cáo -> 8% (Đúng)
+        {
+            'so_hd': '0000106', 'ky_hieu': '1C24TBB', 'ngay_hd': '15/08/2024',
+            'ngay_hd_date': datetime.date(2024, 8, 15), 'mst': '0100000006',
+            'ten_doi_tac': 'NCC Gia Lap F', 'dien_giai': 'Dịch vụ marketing và quảng cáo',
+            'doanh_so': 20_000_000.0, 'thue_suat_float': 0.08, 'thue_suat_text': '8%',
+            'tien_thue': 1_600_000.0, 'source_file': 'sample.xlsx', 'source_sheet': 'Sheet1',
+        },
+        # 7. Kỳ NĐ 180/2024 - Phần mềm SaaS / Hosting -> Phụ lục I (10%) nhưng kê 8% -> Sai - Đáng lẽ 10%
+        {
+            'so_hd': '0000107', 'ky_hieu': '1C25TAA', 'ngay_hd': '18/03/2025',
+            'ngay_hd_date': datetime.date(2025, 3, 18), 'mst': '0100000007',
+            'ten_doi_tac': 'NCC Gia Lap G', 'dien_giai': 'Thuê dịch vụ hosting và tên miền',
+            'doanh_so': 10_000_000.0, 'thue_suat_float': 0.08, 'thue_suat_text': '8%',
+            'tien_thue': 800_000.0, 'source_file': 'sample.xlsx', 'source_sheet': 'Sheet1',
+        },
+        # 8. Kỳ NĐ 174/2025 (từ 01/07/2025) - Khách sạn lưu trú -> 8% (Đúng)
+        {
+            'so_hd': '0000108', 'ky_hieu': '1C25TBB', 'ngay_hd': '25/09/2025',
+            'ngay_hd_date': datetime.date(2025, 9, 25), 'mst': '0100000008',
+            'ten_doi_tac': 'NCC Gia Lap H', 'dien_giai': 'Dịch vụ lưu trú khách sạn công tác',
+            'doanh_so': 5_000_000.0, 'thue_suat_float': 0.08, 'thue_suat_text': '8%',
+            'tien_thue': 400_000.0, 'source_file': 'sample.xlsx', 'source_sheet': 'Sheet1',
+        },
+    ]
+
+    res = audit_invoice_records(sample_records)
+    recs = res['records']
+    assert len(recs) == 8
+    assert recs[0]['ket_qua_kiem_tra'] == 'Đúng (10%)'
+    assert recs[1]['ket_qua_kiem_tra'] == 'Sai - Đáng lẽ 8%' and recs[1]['chenh_lech_thue'] == 200_000
+    assert recs[2]['ket_qua_kiem_tra'] == 'Đúng (10%)'
+    assert recs[3]['ket_qua_kiem_tra'] == 'Đúng (10%)' and 'Phụ lục I' in recs[3]['can_cu_phap_ly']
+    assert recs[4]['ket_qua_kiem_tra'] == 'Sai - Đáng lẽ 5%' and recs[4]['chenh_lech_thue'] == 50_000
+    assert recs[5]['ket_qua_kiem_tra'] == 'Đúng (8%)'
+    assert recs[6]['ket_qua_kiem_tra'] == 'Sai - Đáng lẽ 10%' and recs[6]['chenh_lech_thue'] == -200_000
+    assert recs[7]['ket_qua_kiem_tra'] == 'Đúng (8%)' and 'NĐ 174/2025' in recs[7]['ky_chinh_sach']
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        xlsx_in = os.path.join(tmpdir, 'input_rate_test.xlsx')
+        wb_in = openpyxl.Workbook()
+        ws_in = wb_in.active
+        ws_in.append(['STT', 'Số HĐ', 'Ngày HĐ', 'MST', 'Tên đối tác', 'Diễn giải', 'Tiền hàng', 'Thuế suất', 'Tiền thuế'])
+        ws_in.append([1, '0000102', '15/03/2022', '0100000002', 'NCC Gia Lap B', 'Cước vận chuyển nội địa', 10_000_000, 0.10, 1_000_000])
+        wb_in.save(xlsx_in)
+
+        file_res = audit_excel_sources(xlsx_in)
+        assert file_res['totals']['count'] == 1
+        assert file_res['totals']['error_count'] == 1
+
+        out_xlsx = os.path.join(tmpdir, 'rate_audit_out.xlsx')
+        ReconciliationReportExporter.export_vat_rate_audit_report(res, out_xlsx)
+        assert os.path.exists(out_xlsx)
+
+        # Kiểm tra toàn vẹn XML của file .xlsx xuất ra
+        with zipfile.ZipFile(out_xlsx, 'r') as zf:
+            xml_names = [n for n in zf.namelist() if n.endswith('.xml') or n.endswith('.rels')]
+            assert len(xml_names) > 0
+            for xf in xml_names:
+                ET.fromstring(zf.read(xf))
+
+        wb_out = openpyxl.load_workbook(out_xlsx, data_only=True)
+        assert wb_out.sheetnames == ['Tổng hợp Thuế suất', 'Chi tiết Thuế suất']
+        assert wb_out['Chi tiết Thuế suất'].max_row == 4 + 8
+        wb_out.close()
+
+    print(">>> PASS: Sổ tay Kiểm tra Thuế suất GTGT (8 kỳ chính sách) & Xuất Excel hợp lệ XML 100%.\n")
+
+
 if __name__ == '__main__':
     test_excel_normalizer_multi_files_and_folders()
     test_xml_parser_single_and_folder()
@@ -398,6 +516,7 @@ if __name__ == '__main__':
     test_mst_lookup_and_directory_export()
     test_mst_normalization_and_risk_formulas()
     test_output_rate_check_and_adj_37_38()
+    test_vat_rate_auditor_and_export()
     print("=================================================================")
-    print(" TẤT CẢ 6 TEST CASES ĐỀU PASS 100%! HỆ THỐNG SẴN SÀNG SẢN XUẤT. ")
+    print(" TẤT CẢ 7 TEST CASES ĐỀU PASS 100%! HỆ THỐNG SẴN SÀNG SẢN XUẤT. ")
     print("=================================================================")

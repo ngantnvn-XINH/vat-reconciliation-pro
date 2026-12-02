@@ -561,3 +561,206 @@ class ReconciliationReportExporter:
             os.makedirs(out_dir, exist_ok=True)
         wb.save(output_path)
         return output_path
+
+    @staticmethod
+    def export_vat_rate_audit_report(
+        audit_result: Dict[str, Any],
+        output_path: str,
+    ) -> str:
+        """
+        Xuất báo cáo Sổ tay Kiểm tra Thuế suất GTGT (2020 - 2026) gồm:
+          - Sheet 'Tổng hợp Thuế suất': Thống kê theo Kết quả đối chiếu & Kỳ chính sách GTGT
+          - Sheet 'Chi tiết Thuế suất': Từng dòng hóa đơn kèm thuế suất đúng, chênh lệch và căn cứ pháp lý đầy đủ
+        """
+        wb = openpyxl.Workbook()
+        ws_sum = wb.active
+        ws_sum.title = "Tổng hợp Thuế suất"
+        ws_sum.views.sheetView[0].showGridLines = True
+
+        font_title = Font(name="Times New Roman", size=14, bold=True, color="1B365D")
+        font_sub = Font(name="Times New Roman", size=11, italic=True)
+        font_header = Font(name="Times New Roman", size=11, bold=True, color="FFFFFF")
+        font_bold = Font(name="Times New Roman", size=11, bold=True)
+        font_regular = Font(name="Times New Roman", size=11)
+        font_alert = Font(name="Times New Roman", size=11, bold=True, color="9C0006")
+        font_ok = Font(name="Times New Roman", size=11, bold=True, color="006100")
+
+        fill_header = PatternFill(start_color="1F4E79", end_color="1F4E79", fill_type="solid")
+        fill_section = PatternFill(start_color="D9E1F2", end_color="D9E1F2", fill_type="solid")
+        fill_alert = PatternFill(start_color="FFC7CE", end_color="FFC7CE", fill_type="solid")
+        fill_ok = PatternFill(start_color="C6EFCE", end_color="C6EFCE", fill_type="solid")
+        fill_warn = PatternFill(start_color="FFEB9C", end_color="FFEB9C", fill_type="solid")
+
+        border_thin = Border(
+            left=Side(style="thin", color="D9D9D9"),
+            right=Side(style="thin", color="D9D9D9"),
+            top=Side(style="thin", color="D9D9D9"),
+            bottom=Side(style="thin", color="D9D9D9"),
+        )
+        align_center = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        align_left = Alignment(horizontal="left", vertical="center", wrap_text=True)
+        align_right = Alignment(horizontal="right", vertical="center")
+
+        # --- SHEET 1: TỔNG HỢP ---
+        ws_sum.cell(1, 1, "BÁO CÁO RÀ SOÁT THUẾ SUẤT GTGT (SỔ TAY 2020 - 2026)").font = font_title
+        ws_sum.cell(2, 1, "Đối chiếu 8 kỳ chính sách giảm thuế 8%, nhóm 5%/KCT/KKT, danh mục loại trừ Phụ lục I/II/III và số học tiền thuế").font = font_sub
+
+        # Bảng 1: Theo Kết quả đối chiếu
+        ws_sum.cell(4, 1, "1. TỔNG HỢP THEO KẾT QUẢ ĐỐI CHIẾU").font = font_bold
+        hdr1 = ["STT", "Kết quả đối chiếu", "Số lượng HĐ", "Tiền hàng chưa thuế", "Tiền thuế gốc", "Chênh lệch (Gốc - Đúng)"]
+        for c, h in enumerate(hdr1, 1):
+            cell = ws_sum.cell(5, c, h)
+            cell.font = font_header
+            cell.fill = fill_header
+            cell.alignment = align_center
+            cell.border = border_thin
+        ws_sum.row_dimensions[5].height = 28
+
+        by_status = audit_result.get("summary_by_status", {})
+        sorted_status = sorted(by_status.items(), key=lambda x: -x[1]["count"])
+        r_idx = 6
+        for idx, (status_lbl, st_data) in enumerate(sorted_status, 1):
+            vals = [idx, status_lbl, st_data["count"], st_data["doanh_so"], st_data["tien_thue_goc"], st_data["chenh_lech"]]
+            for c, val in enumerate(vals, 1):
+                cell = ws_sum.cell(r_idx, c, val)
+                cell.border = border_thin
+                if c == 1:
+                    cell.alignment = align_center
+                    cell.font = font_regular
+                elif c == 2:
+                    cell.alignment = align_left
+                    if status_lbl.startswith("Sai"):
+                        cell.font = font_alert; cell.fill = fill_alert
+                    elif status_lbl.startswith("Đúng"):
+                        cell.font = font_ok; cell.fill = fill_ok
+                    else:
+                        cell.font = font_bold; cell.fill = fill_warn
+                else:
+                    cell.alignment = align_right
+                    cell.number_format = "#,##0"
+                    cell.font = font_regular
+            r_idx += 1
+
+        tot = audit_result.get("totals", {})
+        tot_vals = ["", "TỔNG CỘNG", tot.get("count", 0), tot.get("doanh_so", 0), tot.get("tien_thue_goc", 0), tot.get("chenh_lech", 0)]
+        for c, val in enumerate(tot_vals, 1):
+            cell = ws_sum.cell(r_idx, c, val)
+            cell.font = font_bold
+            cell.fill = fill_section
+            cell.border = border_thin
+            if c >= 3:
+                cell.alignment = align_right
+                cell.number_format = "#,##0"
+            else:
+                cell.alignment = align_center
+
+        # Bảng 2: Theo Kỳ chính sách GTGT
+        r_idx += 2
+        ws_sum.cell(r_idx, 1, "2. TỔNG HỢP THEO KỲ CHÍNH SÁCH GTGT").font = font_bold
+        r_idx += 1
+        hdr2 = ["STT", "Kỳ chính sách GTGT", "Số lượng HĐ", "Tiền hàng chưa thuế", "Tiền thuế gốc", "Chênh lệch (Gốc - Đúng)"]
+        for c, h in enumerate(hdr2, 1):
+            cell = ws_sum.cell(r_idx, c, h)
+            cell.font = font_header
+            cell.fill = fill_header
+            cell.alignment = align_center
+            cell.border = border_thin
+        ws_sum.row_dimensions[r_idx].height = 28
+        r_idx += 1
+
+        by_period = audit_result.get("summary_by_period", {})
+        for idx, (per_lbl, p_data) in enumerate(sorted(by_period.items()), 1):
+            vals = [idx, per_lbl, p_data["count"], p_data["doanh_so"], p_data["tien_thue_goc"], p_data["chenh_lech"]]
+            for c, val in enumerate(vals, 1):
+                cell = ws_sum.cell(r_idx, c, val)
+                cell.border = border_thin
+                cell.font = font_regular
+                if c == 1:
+                    cell.alignment = align_center
+                elif c == 2:
+                    cell.alignment = align_left
+                else:
+                    cell.alignment = align_right
+                    cell.number_format = "#,##0"
+            r_idx += 1
+
+        for c_idx, width in enumerate([8, 42, 16, 22, 22, 24], 1):
+            ws_sum.column_dimensions[get_column_letter(c_idx)].width = width
+
+        # --- SHEET 2: CHI TIẾT TỪNG HÓA ĐƠN ---
+        ws_det = wb.create_sheet(title="Chi tiết Thuế suất")
+        ws_det.views.sheetView[0].showGridLines = True
+
+        ws_det.cell(1, 1, "CHI TIẾT RÀ SOÁT THUẾ SUẤT GTGT & CĂN CỨ PHÁP LÝ").font = font_title
+        ws_det.cell(2, 1, "Tự động phân kỳ chính sách, kiểm tra nhóm 5%/KCT/KKT, danh mục loại trừ và trích dẫn căn cứ chi tiết").font = font_sub
+
+        det_headers = [
+            "STT", "File / Sheet nguồn", "Số HĐ", "Ký hiệu", "Ngày HĐ", "MST / NCC", "Tên đối tác",
+            "Diễn giải hàng hóa / dịch vụ", "Tiền hàng", "Thuế suất gốc", "Tiền thuế gốc",
+            "Kỳ chính sách GTGT", "Nhóm ngành hàng / Dịch vụ", "Thuế suất đúng quy định",
+            "Kết quả đối chiếu", "Tiền thuế đúng", "Chênh lệch (Gốc - Đúng)",
+            "Căn cứ pháp lý chi tiết (Trích dẫn đầy đủ)"
+        ]
+        for c, h in enumerate(det_headers, 1):
+            cell = ws_det.cell(4, c, h)
+            cell.font = font_header
+            cell.fill = fill_header
+            cell.alignment = align_center
+            cell.border = border_thin
+        ws_det.row_dimensions[4].height = 32
+
+        records = audit_result.get("records", [])
+        for idx, rec in enumerate(records, 1):
+            rr = 4 + idx
+            src_lbl = f"{rec.get('source_file', '')} [{rec.get('source_sheet', '')}]".strip()
+            vals = [
+                idx,
+                src_lbl,
+                rec.get("so_hd", ""),
+                rec.get("ky_hieu", ""),
+                rec.get("ngay_hd", ""),
+                rec.get("mst", ""),
+                rec.get("ten_doi_tac", ""),
+                rec.get("dien_giai", ""),
+                rec.get("doanh_so", 0.0),
+                rec.get("thue_suat_goc_label", ""),
+                rec.get("tien_thue", 0.0),
+                rec.get("ky_chinh_sach", ""),
+                rec.get("nhom_nganh_hang", ""),
+                rec.get("thue_suat_dung", ""),
+                rec.get("ket_qua_kiem_tra", ""),
+                rec.get("tien_thue_dung", None),
+                rec.get("chenh_lech_thue", 0.0),
+                rec.get("can_cu_phap_ly", ""),
+            ]
+            status_str = str(rec.get("ket_qua_kiem_tra", ""))
+            for c, val in enumerate(vals, 1):
+                cell = ws_det.cell(rr, c, val)
+                cell.border = border_thin
+                cell.font = font_regular
+                if c in (1, 3, 4, 5, 6, 10, 14):
+                    cell.alignment = align_center
+                elif c in (9, 11, 16, 17):
+                    cell.alignment = align_right
+                    cell.number_format = "#,##0"
+                else:
+                    cell.alignment = align_left
+
+                if c == 15:
+                    if status_str.startswith("Sai"):
+                        cell.font = font_alert; cell.fill = fill_alert
+                    elif status_str.startswith("Đúng"):
+                        cell.font = font_ok; cell.fill = fill_ok
+                    else:
+                        cell.font = font_bold; cell.fill = fill_warn
+
+        det_widths = [7, 26, 13, 13, 13, 15, 28, 42, 16, 14, 16, 28, 32, 18, 26, 16, 18, 60]
+        for c_idx, width in enumerate(det_widths, 1):
+            ws_det.column_dimensions[get_column_letter(c_idx)].width = width
+        ws_det.freeze_panes = "A5"
+
+        out_dir = os.path.dirname(os.path.abspath(output_path))
+        if out_dir:
+            os.makedirs(out_dir, exist_ok=True)
+        wb.save(output_path)
+        return output_path

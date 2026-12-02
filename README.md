@@ -5,6 +5,7 @@
 2. **Đối chiếu HĐĐT Mua vào (TCT) vs Bảng kê Mua vào (Nội bộ)** — tự động quét mọi sheet trong workbook (bảng kê chia theo sheet Tháng/Quý/Năm) và tự động khử trùng lặp khi tải chồng các file HĐĐT từ TCT.
 3. **Đối chiếu Tổng hợp Hóa đơn vs Tờ khai thuế 01/GTGT (1 kỳ hoặc Cả thư mục GTGT nhiều kỳ/nhiều năm)** — tự động lọc tờ khai `01/GTGT`, chốt bản bổ sung cuối cùng của từng kỳ, cộng gộp chỉ tiêu `[23]`..`[36]` toàn giai đoạn và xuất thêm sheet **`Chi tiết Tờ khai theo Kỳ`**.
 4. **Tra cứu Danh bạ Mã số thuế & Tình trạng hoạt động Doanh nghiệp (`mst_lookup.py`)** — dán danh sách MST hoặc quét tự động toàn bộ MST từ file/thư mục Excel bảng kê, tra cứu đa luồng dữ liệu đồng bộ Tổng cục Thuế (`gdt.gov.vn`) lấy **Tên doanh nghiệp, Tình trạng hoạt động, Phân loại rủi ro (Bỏ địa chỉ ĐKKD / Ngừng hoạt động / Tạm ngừng / Đang hoạt động), Địa chỉ trụ sở, Người đại diện pháp luật** và xuất ra file Excel Danh bạ MST chuẩn đẹp.
+5. **Sổ tay Kiểm tra Thuế suất GTGT 2020–2026 (`vat_rate_auditor.py`)** — tự động phân kỳ theo 8 giai đoạn chính sách giảm thuế GTGT (`NĐ 15/2022` -> `NĐ 174/2025` & `Luật 48/2024/QH15`), kiểm tra ưu tiên nhóm `5%`/`KCT`/`KKT`, danh mục loại trừ Phụ lục I/II/III (`10%`), kiểm tra số học tiền thuế, tính chênh lệch và xuất báo cáo Excel kèm **căn cứ pháp lý chi tiết từng dòng**.
 
 ---
 
@@ -66,6 +67,11 @@ python vat_reconciler_cli.py \
     --out "KetQua_DoiChieu_ThueGTGT.xlsx"
 ```
 
+Chạy riêng Sổ tay Kiểm tra Thuế suất GTGT qua CLI:
+```bash
+python vat_reconciler_cli.py --rate-audit "BangKe_HoaDon.xlsx" --rate-out "KetQua_RaSoat_ThueSuat_GTGT.xlsx"
+```
+
 ### Chạy Bộ Kiểm Thử Tự Động
 ```bash
 python test_suite.py
@@ -80,6 +86,7 @@ vat_reconciliation_pro/
 ├── excel_normalizer.py       # Bộ chuẩn hóa định dạng Excel thông minh
 ├── xml_parser.py             # Trích xuất chỉ tiêu Tờ khai 01/GTGT XML
 ├── reconciler.py             # Thuật toán đối chiếu HĐ và Tờ khai
+├── vat_rate_auditor.py       # Sổ tay Kiểm tra Thuế suất GTGT (8 kỳ 2020-2026)
 ├── excel_exporter.py         # Xuất báo cáo Excel đối chiếu chuyên sâu
 ├── vat_reconciler_gui.py     # Giao diện Desktop GUI (Tkinter)
 ├── vat_reconciler_cli.py     # Giao diện dòng lệnh CLI

@@ -19,6 +19,7 @@ from xml_parser import TaxXmlParser
 from reconciler import VatReconciler
 from excel_exporter import ReconciliationReportExporter
 from mst_lookup import MstLookupEngine
+from vat_rate_auditor import audit_excel_sources
 
 
 class VatReconcilerApp:
@@ -42,6 +43,11 @@ class VatReconcilerApp:
         self.var_mst_out_file = tk.StringVar(value=os.path.abspath("DanhBa_MaSoThue_DoanhNghiep.xlsx"))
         self.last_mst_output_path = None
         self.mst_results_cache = []
+
+        # Biến Tab 3: Sổ tay Kiểm tra Thuế suất GTGT
+        self.var_rate_files = tk.StringVar()
+        self.var_rate_out_file = tk.StringVar(value=os.path.abspath("KetQua_RaSoat_ThueSuat_GTGT.xlsx"))
+        self.last_rate_output_path = None
         
         self.create_widgets()
         
@@ -77,12 +83,15 @@ class VatReconcilerApp:
 
         self.tab_reconcile = tk.Frame(self.notebook, padx=10, pady=8)
         self.tab_mst = tk.Frame(self.notebook, padx=10, pady=8)
+        self.tab_rate = tk.Frame(self.notebook, padx=10, pady=8)
 
         self.notebook.add(self.tab_reconcile, text="  1. Đối chiếu Hóa đơn & Tờ khai GTGT (Đa kỳ / Nhiều năm)  ")
         self.notebook.add(self.tab_mst, text="  2. Tra cứu Danh bạ Mã số thuế & Tình trạng hoạt động (Cục Thuế)  ")
+        self.notebook.add(self.tab_rate, text="  3. Sổ tay Kiểm tra Thuế suất GTGT (2020 - 2026)  ")
 
         self._build_reconcile_tab(self.tab_reconcile)
         self._build_mst_tab(self.tab_mst)
+        self._build_rate_audit_tab(self.tab_rate)
 
     def _build_reconcile_tab(self, main_frame):
         grp_input = tk.LabelFrame(
@@ -679,6 +688,200 @@ class VatReconcilerApp:
             os.startfile(self.last_output_path)
         else:
             messagebox.showwarning("Chưa có file", "Chưa có file báo cáo kết quả để mở!")
+
+    def _build_rate_audit_tab(self, parent):
+        grp_in = tk.LabelFrame(
+            parent,
+            text="  1. Chọn file / thư mục hóa đơn cần rà soát thuế suất (8 kỳ chính sách 2020 - 2026)  ",
+            font=("Segoe UI", 10, "bold"),
+            fg="#1F4E79",
+            padx=10,
+            pady=8,
+        )
+        grp_in.pack(fill=tk.X, pady=(0, 8))
+
+        row1 = tk.Frame(grp_in)
+        row1.pack(fill=tk.X, pady=3)
+        tk.Label(row1, text="File / Thư mục Excel:", width=20, anchor="w", font=("Segoe UI", 9)).pack(side=tk.LEFT)
+        tk.Entry(row1, textvariable=self.var_rate_files, font=("Segoe UI", 9)).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=5)
+
+        def browse_rate_files():
+            fns = filedialog.askopenfilenames(
+                title="Chọn 1 hoặc nhiều file Excel/CSV hóa đơn",
+                filetypes=[("Excel & CSV", "*.xlsx *.xls *.csv"), ("All files", "*.*")],
+            )
+            if fns:
+                self.var_rate_files.set("; ".join(os.path.normpath(f) for f in fns))
+
+        def browse_rate_folder():
+            folder = filedialog.askdirectory(title="Chọn thư mục chứa các file hóa đơn / bảng kê")
+            if folder:
+                self.var_rate_files.set(os.path.normpath(folder))
+
+        tk.Button(row1, text="Chọn File(s)...", command=browse_rate_files, width=13, bg="#E8F1FA", font=("Segoe UI", 8)).pack(side=tk.LEFT, padx=2)
+        tk.Button(row1, text="Chọn Thư mục...", command=browse_rate_folder, width=13, bg="#FFF2CC", font=("Segoe UI", 8)).pack(side=tk.LEFT, padx=2)
+        tk.Button(row1, text="Xóa", command=lambda: self.var_rate_files.set(""), width=6, bg="#F2F2F2", font=("Segoe UI", 8)).pack(side=tk.LEFT, padx=2)
+
+        row2 = tk.Frame(grp_in)
+        row2.pack(fill=tk.X, pady=3)
+        tk.Label(row2, text="File Excel kết quả:", width=20, anchor="w", font=("Segoe UI", 9)).pack(side=tk.LEFT)
+        tk.Entry(row2, textvariable=self.var_rate_out_file, font=("Segoe UI", 9)).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=5)
+
+        def browse_rate_out():
+            fn = filedialog.asksaveasfilename(
+                title="Chọn nơi lưu file Excel Sổ tay Kiểm tra Thuế suất",
+                defaultextension=".xlsx",
+                filetypes=[("Excel Workbook", "*.xlsx")],
+                initialfile="KetQua_RaSoat_ThueSuat_GTGT.xlsx",
+            )
+            if fn:
+                self.var_rate_out_file.set(os.path.normpath(fn))
+
+        tk.Button(row2, text="Đổi vị trí lưu...", command=browse_rate_out, width=15, bg="#E1EBF5", font=("Segoe UI", 8)).pack(side=tk.LEFT, padx=2)
+
+        act_frame = tk.Frame(parent)
+        act_frame.pack(fill=tk.X, pady=(0, 8))
+
+        self.btn_rate_run = tk.Button(
+            act_frame,
+            text="📘 RÀ SOÁT THUẾ SUẤT GTGT & XUẤT CĂN CỨ PHÁP LÝ",
+            font=("Segoe UI", 10, "bold"),
+            bg="#2E75B6",
+            fg="white",
+            padx=14,
+            pady=6,
+            command=self.start_rate_audit,
+        )
+        self.btn_rate_run.pack(side=tk.LEFT, padx=(0, 10))
+
+        self.btn_rate_open_excel = tk.Button(
+            act_frame,
+            text="📊 Mở File Excel Kết Quả",
+            font=("Segoe UI", 10, "bold"),
+            bg="#385623",
+            fg="white",
+            padx=14,
+            pady=6,
+            state=tk.DISABLED,
+            command=self.open_rate_result_file,
+        )
+        self.btn_rate_open_excel.pack(side=tk.LEFT, padx=(0, 12))
+
+        self.lbl_rate_status = tk.Label(
+            act_frame,
+            text="Sẵn sàng kiểm tra 8 kỳ chính sách GTGT (NĐ 15/2022 -> NĐ 174/2025) & Luật 48/2024/QH15",
+            font=("Segoe UI", 9, "italic"),
+            fg="#1F4E79",
+        )
+        self.lbl_rate_status.pack(side=tk.LEFT)
+
+        res_frame = tk.LabelFrame(
+            parent,
+            text="  2. Bảng tổng hợp kết quả kiểm tra thuế suất & chênh lệch tiền thuế  ",
+            font=("Segoe UI", 10, "bold"),
+            fg="#1F4E79",
+        )
+        res_frame.pack(fill=tk.BOTH, expand=True)
+
+        cols = ("status", "count", "doanh_so", "thue_goc", "chenh_lech")
+        self.tree_rate = ttk.Treeview(res_frame, columns=cols, show="headings", height=12)
+        self.tree_rate.heading("status", text="Kết quả đối chiếu")
+        self.tree_rate.heading("count", text="Số hóa đơn")
+        self.tree_rate.heading("doanh_so", text="Tiền hàng chưa thuế (VNĐ)")
+        self.tree_rate.heading("thue_goc", text="Tiền thuế gốc (VNĐ)")
+        self.tree_rate.heading("chenh_lech", text="Chênh lệch thuế (Gốc - Đúng)")
+
+        self.tree_rate.column("status", width=290, anchor="w")
+        self.tree_rate.column("count", width=110, anchor="center")
+        self.tree_rate.column("doanh_so", width=200, anchor="e")
+        self.tree_rate.column("thue_goc", width=180, anchor="e")
+        self.tree_rate.column("chenh_lech", width=200, anchor="e")
+
+        self.tree_rate.tag_configure("rate_err", background="#FFC7CE", foreground="#9C0006")
+        self.tree_rate.tag_configure("rate_warn", background="#FFEB9C", foreground="#9C6500")
+        self.tree_rate.tag_configure("rate_ok", background="#C6EFCE", foreground="#006100")
+
+        yscroll = ttk.Scrollbar(res_frame, orient=tk.VERTICAL, command=self.tree_rate.yview)
+        self.tree_rate.configure(yscrollcommand=yscroll.set)
+        self.tree_rate.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(5, 0), pady=5)
+        yscroll.pack(side=tk.RIGHT, fill=tk.Y, pady=5)
+
+    def start_rate_audit(self):
+        raw_paths = self.var_rate_files.get().strip()
+        if not raw_paths:
+            messagebox.showwarning("Chưa chọn dữ liệu", "Vui lòng chọn ít nhất 1 file hoặc thư mục Excel/CSV cần rà soát thuế suất!")
+            return
+
+        sources = [p.strip() for p in raw_paths.split(";") if p.strip()]
+        out_path = self.var_rate_out_file.get().strip() or os.path.abspath("KetQua_RaSoat_ThueSuat_GTGT.xlsx")
+
+        self.btn_rate_run.config(state=tk.DISABLED)
+        self.btn_rate_open_excel.config(state=tk.DISABLED)
+        for row in self.tree_rate.get_children():
+            self.tree_rate.delete(row)
+        self.lbl_rate_status.config(text="Đang đọc, chuẩn hóa dữ liệu và rà soát thuế suất...")
+
+        t = threading.Thread(target=self._run_rate_audit_thread, args=(sources, out_path), daemon=True)
+        t.start()
+
+    def _run_rate_audit_thread(self, sources, out_path):
+        try:
+            res = audit_excel_sources(sources)
+            saved = ReconciliationReportExporter.export_vat_rate_audit_report(res, out_path)
+            self.last_rate_output_path = os.path.abspath(saved)
+
+            def update_ui():
+                by_status = res.get("summary_by_status", {})
+                for st_lbl, st_data in sorted(by_status.items(), key=lambda x: -x[1]["count"]):
+                    if st_lbl.startswith("Sai"):
+                        tag = "rate_err"
+                    elif st_lbl.startswith("Đúng"):
+                        tag = "rate_ok"
+                    else:
+                        tag = "rate_warn"
+                    self.tree_rate.insert(
+                        "",
+                        tk.END,
+                        values=(
+                            st_lbl,
+                            f"{st_data['count']:,}",
+                            f"{st_data['doanh_so']:,.0f}",
+                            f"{st_data['tien_thue_goc']:,.0f}",
+                            f"{st_data['chenh_lech']:,.0f}",
+                        ),
+                        tags=(tag,),
+                    )
+
+                tot = res.get("totals", {})
+                self.lbl_rate_status.config(
+                    text=(
+                        f"Hoàn tất {tot.get('count', 0):,} dòng | "
+                        f"Sai: {tot.get('error_count', 0):,} | Cần kiểm tra HĐ: {tot.get('check_count', 0):,} | "
+                        f"Chênh lệch: {tot.get('chenh_lech', 0):,.0f} VNĐ"
+                    )
+                )
+                self.btn_rate_open_excel.config(state=tk.NORMAL)
+                messagebox.showinfo(
+                    "Hoàn tất Rà soát Thuế suất GTGT",
+                    f"Đã kiểm tra {tot.get('count', 0):,} dòng hóa đơn!\n"
+                    f"- Số dòng sai thuế suất/số học: {tot.get('error_count', 0):,}\n"
+                    f"- Số dòng cần kiểm tra lại HĐ gốc: {tot.get('check_count', 0):,}\n"
+                    f"- Tổng chênh lệch tiền thuế (Gốc - Đúng): {tot.get('chenh_lech', 0):,.0f} VNĐ\n\n"
+                    f"File Excel báo cáo chi tiết đã lưu tại:\n{self.last_rate_output_path}",
+                )
+
+            self.root.after(0, update_ui)
+        except Exception as e:
+            err_msg = str(e)
+            self.root.after(0, lambda m=err_msg: messagebox.showerror("Lỗi Rà soát Thuế suất", f"Đã xảy ra lỗi:\n{m}"))
+        finally:
+            self.root.after(0, lambda: self.btn_rate_run.config(state=tk.NORMAL))
+
+    def open_rate_result_file(self):
+        if self.last_rate_output_path and os.path.exists(self.last_rate_output_path):
+            os.startfile(self.last_rate_output_path)
+        else:
+            messagebox.showwarning("Chưa có file", "Chưa có file Excel rà soát thuế suất để mở!")
 
 
 def main():

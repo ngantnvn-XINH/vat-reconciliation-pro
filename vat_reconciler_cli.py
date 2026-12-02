@@ -19,6 +19,7 @@ from xml_parser import TaxXmlParser
 from reconciler import VatReconciler
 from excel_exporter import ReconciliationReportExporter
 from mst_lookup import MstLookupEngine
+from vat_rate_auditor import audit_excel_sources
 
 
 def main():
@@ -33,12 +34,26 @@ def main():
     parser.add_argument('--mst-list', help="Danh sách Mã số thuế cần tra cứu (ngăn cách bởi dấu phẩy hoặc khoảng trắng)", default=None)
     parser.add_argument('--mst-file', help="File hoặc Thư mục Excel/CSV chứa cột Mã số thuế cần trích xuất và tra cứu", default=None)
     parser.add_argument('--mst-out', help="Đường dẫn file Excel xuất Danh bạ Mã số thuế", default="DanhBa_MaSoThue_DoanhNghiep.xlsx")
+
+    parser.add_argument('--rate-audit', help="File hoặc Thư mục Excel/CSV cần rà soát thuế suất GTGT (Sổ tay 2020-2026)", default=None)
+    parser.add_argument('--rate-out', help="Đường dẫn file Excel xuất kết quả Sổ tay Kiểm tra Thuế suất GTGT", default="KetQua_RaSoat_ThueSuat_GTGT.xlsx")
     
     args = parser.parse_args()
     
     print("="*70)
     print("PHẦN MỀM ĐỐI CHIẾU THUẾ GTGT & TRA CỨU DANH BẠ MÃ SỐ THUẾ (v1.2)")
     print("="*70)
+
+    # Nếu chạy chế độ Sổ tay Kiểm tra Thuế suất GTGT
+    if args.rate_audit:
+        print(f"[*] Bắt đầu Sổ tay Kiểm tra Thuế suất GTGT cho: {args.rate_audit}")
+        rate_sources = [p.strip() for p in args.rate_audit.split(';') if p.strip()] if ';' in args.rate_audit else args.rate_audit
+        rate_res = audit_excel_sources(rate_sources, log_fn=print)
+        saved_rate = ReconciliationReportExporter.export_vat_rate_audit_report(rate_res, args.rate_out)
+        print(f"\n>>> ĐÃ XUẤT FILE EXCEL RÀ SOÁT THUẾ SUẤT TẠI: {os.path.abspath(saved_rate)}")
+        if not (args.in_gdt or args.in_nb or args.out_gdt or args.out_nb or args.xml or args.mst_list or args.mst_file):
+            print("="*70)
+            return
 
     # Nếu chạy chế độ tra cứu Danh bạ Mã số thuế
     if args.mst_list or args.mst_file:
