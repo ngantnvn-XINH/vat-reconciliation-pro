@@ -336,6 +336,98 @@ class ReconciliationReportExporter:
             
         create_match_sheet('Đối chiếu Đầu vào', in_reconciliation)
         create_match_sheet('Đối chiếu Đầu ra', out_reconciliation)
+
+        # ==========================================
+        # 3. SHEET RỦI RO TRÙNG HĐ & TTNH (CÔNG THỨC ĐỘNG)
+        # ==========================================
+        in_risk = (in_reconciliation or {}).get('risk_analysis') or {}
+        flagged_risks = in_risk.get('flagged_rows') or []
+        if flagged_risks:
+            ws_risk = wb.create_sheet(title='Rủi ro Trùng HĐ & TTNH')
+            ws_risk.views.sheetView[0].showGridLines = True
+
+            ws_risk.merge_cells('A1:N1')
+            ws_risk['A1'] = "RÀ SOÁT HÓA ĐƠN ĐẦU VÀO: TRÙNG 4 ĐIỀU KIỆN & TỔNG CÙNG NGÀY >= NGƯỠNG TTNH (20TR / 5TR TỪ 01/07/2025)"
+            ws_risk['A1'].font = font_title
+            ws_risk['A1'].alignment = align_center
+
+            ws_risk.merge_cells('A2:N2')
+            ws_risk['A2'] = (
+                f"Phát hiện trùng 4ĐK: {in_risk.get('duplicate_count', 0):,} dòng  |  "
+                f"Tổng cùng ngày >= ngưỡng TTNH: {in_risk.get('over_threshold_count', 0):,} dòng  |  "
+                f"Trong đó chia nhỏ HĐ cùng ngày: {in_risk.get('split_same_day_count', 0):,} dòng"
+            )
+            ws_risk['A2'].font = font_sub
+            ws_risk['A2'].alignment = align_center
+
+            r_headers = [
+                'STT', 'Nguồn', 'Số HĐ', 'Ký hiệu', 'Ngày HĐ', 'MST Người bán', 'Tên Người bán',
+                'Doanh số chưa thuế', 'Tiền thuế GTGT', 'Tổng thanh toán',
+                'Số lần trùng\n(COUNTIFS 4ĐK)', 'Tổng cùng ngày\n(SUMIFS NCC+Ngày)',
+                'Ngưỡng TTNH\n(20tr / 5tr)', 'Cảnh báo rủi ro (Công thức động)'
+            ]
+            for c_idx, h in enumerate(r_headers, 1):
+                cell = ws_risk.cell(4, c_idx, h)
+                cell.font = font_header
+                cell.fill = fill_header
+                cell.alignment = align_center
+                cell.border = border_thin
+            ws_risk.row_dimensions[4].height = 28
+
+            last_r = 4 + len(flagged_risks)
+            for idx_r, item in enumerate(flagged_risks, start=1):
+                rr = 4 + idx_r
+                ws_risk.cell(rr, 1, idx_r).alignment = align_center
+                ws_risk.cell(rr, 2, item.get('nguon', '')).alignment = align_center
+                c_so = ws_risk.cell(rr, 3, item.get('so_hd', ''))
+                c_so.alignment = align_center
+                c_so.number_format = '@'
+                ws_risk.cell(rr, 4, item.get('ky_hieu', '')).alignment = align_center
+                ws_risk.cell(rr, 5, item.get('ngay_hd', '')).alignment = align_center
+                c_mst = ws_risk.cell(rr, 6, item.get('mst', ''))
+                c_mst.alignment = align_center
+                c_mst.number_format = '@'
+                ws_risk.cell(rr, 7, item.get('ten_doi_tac', '')).alignment = align_left
+
+                c_ds = ws_risk.cell(rr, 8, item.get('doanh_so', 0))
+                c_ds.number_format = '#,##0'; c_ds.alignment = align_right
+                c_th = ws_risk.cell(rr, 9, item.get('tien_thue', 0))
+                c_th.number_format = '#,##0'; c_th.alignment = align_right
+                c_tt = ws_risk.cell(rr, 10, f"=H{rr}+I{rr}")
+                c_tt.number_format = '#,##0'; c_tt.alignment = align_right
+
+                c_dup = ws_risk.cell(
+                    rr, 11,
+                    f"=COUNTIFS($C$5:$C${last_r},C{rr},$E$5:$E${last_r},E{rr},$F$5:$F${last_r},F{rr},$H$5:$H${last_r},H{rr})"
+                )
+                c_dup.number_format = '#,##0'; c_dup.alignment = align_center
+
+                c_day = ws_risk.cell(
+                    rr, 12,
+                    f"=SUMIFS($J$5:$J${last_r},$E$5:$E${last_r},E{rr},$F$5:$F${last_r},F{rr})"
+                )
+                c_day.number_format = '#,##0'; c_day.alignment = align_right
+
+                c_thr = ws_risk.cell(rr, 13, item.get('nguong_ttnh', 20_000_000))
+                c_thr.number_format = '#,##0'; c_thr.alignment = align_right
+
+                c_warn = ws_risk.cell(
+                    rr, 14,
+                    f'=IF(AND(K{rr}>1,L{rr}>=M{rr}),"TRÙNG HĐ 4ĐK & VƯỢT NGƯỠNG TTNH",'
+                    f'IF(K{rr}>1,"TRÙNG HÓA ĐƠN (4ĐK)",'
+                    f'IF(AND(J{rr}<M{rr},L{rr}>=M{rr}),"CHIA NHỎ HĐ CÙNG NGÀY (>= NGƯỠNG TTNH)",'
+                    f'IF(L{rr}>=M{rr},"BẮT BUỘC TT QUA NGÂN HÀNG","Hợp lệ"))))'
+                )
+                c_warn.alignment = align_left
+                if item.get('so_lan_trung', 1) > 1:
+                    c_warn.font = font_alert; c_warn.fill = fill_alert
+                else:
+                    c_warn.font = font_bold; c_warn.fill = fill_warn
+
+                for c in range(1, 15):
+                    ws_risk.cell(rr, c).border = border_thin
+
+            ws_risk.freeze_panes = 'A5'
         
         if len(wb.sheetnames) > 1 and default_sheet.title in wb.sheetnames:
             wb.remove(default_sheet)

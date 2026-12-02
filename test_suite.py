@@ -300,11 +300,51 @@ def test_mst_lookup_and_directory_export():
     print(">>> PASS: Tra cứu Danh bạ Mã số thuế & Xuất Excel cảnh báo rủi ro hoạt động hoàn hảo.\n")
 
 
+def test_mst_normalization_and_risk_formulas():
+    print("=== 5. TEST CHUẨN HÓA MST & RỦI RO TRÙNG 4ĐK / TỔNG CÙNG NGÀY (20TR/5TR) ===")
+    import tempfile
+    from excel_normalizer import normalize_mst
+
+    assert normalize_mst("310000999") == "0310000999"
+    assert normalize_mst("0310000999") == "0310000999"
+    assert normalize_mst("310000999001") == "0310000999-001"
+    assert normalize_mst("0310000999001") == "0310000999-001"
+    assert normalize_mst("0310000999-001") == "0310000999-001"
+
+    sample_nb = [
+        {'so_hd': '101', 'ky_hieu': '1C25TAA', 'ngay_hd': '2025-05-10', 'mst': '0310000999', 'ten_doi_tac': 'NCC GIA LAP A', 'doanh_so': 20_000_000, 'tien_thue': 2_000_000, 'tong_tien': 22_000_000},
+        {'so_hd': '101', 'ky_hieu': '1C25TAA', 'ngay_hd': '2025-05-10', 'mst': '0310000999', 'ten_doi_tac': 'NCC GIA LAP A', 'doanh_so': 20_000_000, 'tien_thue': 2_000_000, 'tong_tien': 22_000_000},
+        {'so_hd': '201', 'ky_hieu': '1C25TBB', 'ngay_hd': '2025-07-15', 'mst': '0310000888', 'ten_doi_tac': 'NCC GIA LAP B', 'doanh_so': 2_800_000, 'tien_thue': 224_000, 'tong_tien': 3_024_000},
+        {'so_hd': '202', 'ky_hieu': '1C25TBB', 'ngay_hd': '2025-07-15', 'mst': '0310000888', 'ten_doi_tac': 'NCC GIA LAP B', 'doanh_so': 2_500_000, 'tien_thue': 200_000, 'tong_tien': 2_700_000},
+        {'so_hd': '301', 'ky_hieu': '1C25TCC', 'ngay_hd': '2025-07-20', 'mst': '0310000777', 'ten_doi_tac': 'NCC GIA LAP C', 'doanh_so': 3_000_000, 'tien_thue': 300_000, 'tong_tien': 3_300_000},
+    ]
+    res = VatReconciler.match_invoices([], sample_nb, match_type="Đầu vào")
+    risk = res['risk_analysis']
+    assert risk['duplicate_count'] == 2
+    assert risk['over_threshold_count'] == 4
+    assert risk['split_same_day_count'] == 2
+    assert len(risk['flagged_rows']) == 4
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        out_x = os.path.join(tmpdir, "risk_test.xlsx")
+        ReconciliationReportExporter.export_report(out_x, in_reconciliation=res)
+        wb = openpyxl.load_workbook(out_x, data_only=False)
+        assert 'Rủi ro Trùng HĐ & TTNH' in wb.sheetnames
+        ws_r = wb['Rủi ro Trùng HĐ & TTNH']
+        assert str(ws_r['K5'].value).startswith("=COUNTIFS(")
+        assert str(ws_r['L5'].value).startswith("=SUMIFS(")
+        assert str(ws_r['N5'].value).startswith("=IF(")
+        assert ws_r['M5'].value == 20_000_000
+        assert ws_r['M7'].value == 5_000_000
+    print(">>> PASS: Chuẩn hóa MST & Rà soát trùng 4ĐK / Tổng cùng ngày 20tr-5tr hoạt động chính xác 100%.\n")
+
+
 if __name__ == '__main__':
     test_excel_normalizer_multi_files_and_folders()
     test_xml_parser_single_and_folder()
     test_reconciler_and_export()
     test_mst_lookup_and_directory_export()
+    test_mst_normalization_and_risk_formulas()
     print("=================================================================")
-    print(" TẤT CẢ 4 TEST CASES ĐỀU PASS 100%! HỆ THỐNG SẴN SÀNG SẢN XUẤT. ")
+    print(" TẤT CẢ 5 TEST CASES ĐỀU PASS 100%! HỆ THỐNG SẴN SÀNG SẢN XUẤT. ")
     print("=================================================================")

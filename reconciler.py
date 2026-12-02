@@ -14,8 +14,37 @@ Cơ chế so khớp thông minh 4 tầng (Multi-tier Matching):
 - Tầng 4: Khớp Số HĐ + MST (khi 1 bên bỏ trống Ký hiệu).
 """
 
+import collections
+import datetime
 import re
 from typing import List, Dict, Any, Tuple, Optional
+
+
+THRESHOLD_DATE_5M = datetime.date(2025, 7, 1)
+
+
+def _parse_iso_or_vn_date(val: Any) -> Optional[datetime.date]:
+    if isinstance(val, datetime.datetime):
+        return val.date()
+    if isinstance(val, datetime.date):
+        return val
+    s = str(val or '').strip()
+    if not s:
+        return None
+    for fmt in ('%Y-%m-%d', '%d/%m/%Y', '%d-%m-%Y'):
+        try:
+            return datetime.datetime.strptime(s[:10], fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def get_non_cash_threshold(ngay_hd: Any) -> float:
+    """Ngưỡng bắt buộc thanh toán qua ngân hàng: >= 20tr trước 01/07/2025; >= 5tr từ 01/07/2025."""
+    dt = _parse_iso_or_vn_date(ngay_hd)
+    if dt is not None and dt >= THRESHOLD_DATE_5M:
+        return 5_000_000.0
+    return 20_000_000.0
 
 
 def clean_so_hd_key(so_hd: Any) -> str:
@@ -151,6 +180,10 @@ class VatReconciler:
         tot_nb_ds = sum(x.get('doanh_so', 0) for x in internal_list)
         tot_nb_thue = sum(x.get('tien_thue', 0) for x in internal_list)
         
+        target_for_risk = internal_list if internal_list else gdt_list
+        source_lbl = "Nội bộ" if internal_list else "TCT"
+        risk_analysis = VatReconciler.analyze_invoice_risks(target_for_risk, source_label=source_lbl)
+
         return {
             'match_type': match_type,
             'summary': {
@@ -168,12 +201,104 @@ class VatReconciler:
                 'matched_count': len(matched_perfect),
                 'diff_amount_count': len(matched_diff_amount),
                 'only_in_gdt_count': len(only_in_gdt),
-                'only_in_internal_count': len(only_in_internal)
+                'only_in_internal_count': len(only_in_internal),
+                'duplicate_4cond_count': risk_analysis['duplicate_count'],
+                'over_threshold_count': risk_analysis['over_threshold_count'],
+                'split_same_day_count': risk_analysis['split_same_day_count'],
             },
             'matched_perfect': matched_perfect,
             'matched_diff_amount': matched_diff_amount,
             'only_in_gdt': only_in_gdt,
-            'only_in_internal': only_in_internal
+            'only_in_internal': only_in_internal,
+            'risk_analysis': risk_analysis,
+        }
+
+    @staticmethod
+    def analyze_invoice_risks(
+        invoices: List[Dict[str, Any]],
+        source_label: str = "Nội bộ",
+    ) -> Dict[str, Any]:
+        """
+        Phân tích rủi ro hóa đơn theo 2 công thức trọng tâm:
+        1. Trùng hóa đơn 4 điều kiện: (Số HĐ, Ngày HĐ, MST, Tiền hàng).
+        2. Tổng cùng ngày theo nhà cung cấp (Ngày HĐ, MST) vượt ngưỡng bắt buộc TTNH
+           (>= 20 triệu trước 01/07/2025; >= 5 triệu từ 01/07/2025), phát hiện hóa đơn chia nhỏ.
+        """
+        dup_counter: Dict[Tuple[str, str, str, int], int] = collections.Counter()
+        same_day_totals: Dict[Tuple[str, str], float] = collections.defaultdict(float)
+
+        for item in invoices:
+            so_clean = str(item.get('so_hd', '') or '').strip().lstrip('0') or '0'
+            ngay_s = str(item.get('ngay_hd', '') or '').strip()
+            mst_clean = str(item.get('mst', '') or '').strip().replace('-', '').replace(' ', '')
+            ds_val = float(item.get('doanh_so', 0) or 0)
+            thue_val = float(item.get('tien_thue', 0) or 0)
+            tong_val = float(item.get('tong_tien', ds_val + thue_val) or (ds_val + thue_val))
+
+            dup_counter[(so_clean, ngay_s, mst_clean, int(round(ds_val)))] += 1
+            if ngay_s and mst_clean:
+                same_day_totals[(ngay_s, mst_clean)] += tong_val
+
+        flagged_rows: List[Dict[str, Any]] = []
+        dup_count = 0
+        over_thresh_count = 0
+        split_same_day_count = 0
+
+        for item in invoices:
+            so_clean = str(item.get('so_hd', '') or '').strip().lstrip('0') or '0'
+            ngay_s = str(item.get('ngay_hd', '') or '').strip()
+            mst_clean = str(item.get('mst', '') or '').strip().replace('-', '').replace(' ', '')
+            ds_val = float(item.get('doanh_so', 0) or 0)
+            thue_val = float(item.get('tien_thue', 0) or 0)
+            tong_val = float(item.get('tong_tien', ds_val + thue_val) or (ds_val + thue_val))
+
+            dup_n = dup_counter.get((so_clean, ngay_s, mst_clean, int(round(ds_val))), 1)
+            day_sum = same_day_totals.get((ngay_s, mst_clean), tong_val) if (ngay_s and mst_clean) else tong_val
+            thresh = get_non_cash_threshold(item.get('ngay_hd_date') or ngay_s)
+
+            is_dup = dup_n > 1
+            is_over = day_sum >= thresh
+            is_split = is_over and tong_val < thresh
+
+            if not is_dup and not is_over:
+                continue
+
+            if is_dup:
+                dup_count += 1
+            if is_over:
+                over_thresh_count += 1
+            if is_split:
+                split_same_day_count += 1
+
+            reasons = []
+            if is_dup:
+                reasons.append(f"Trùng HĐ 4ĐK ({dup_n} lần)")
+            if is_split:
+                reasons.append(f"Chia nhỏ cùng ngày >= {int(thresh // 1_000_000)}tr (Bắt buộc CK NH)")
+            elif is_over:
+                reasons.append(f"HĐ >= {int(thresh // 1_000_000)}tr (Bắt buộc CK NH)")
+
+            flagged_rows.append({
+                'nguon': source_label,
+                'so_hd': item.get('so_hd', ''),
+                'ky_hieu': item.get('ky_hieu', ''),
+                'ngay_hd': ngay_s,
+                'mst': item.get('mst', ''),
+                'ten_doi_tac': item.get('ten_doi_tac', ''),
+                'doanh_so': ds_val,
+                'tien_thue': thue_val,
+                'tong_tien': tong_val,
+                'so_lan_trung': dup_n,
+                'tong_cung_ngay': day_sum,
+                'nguong_ttnh': thresh,
+                'canh_bao': "; ".join(reasons),
+            })
+
+        return {
+            'duplicate_count': dup_count,
+            'over_threshold_count': over_thresh_count,
+            'split_same_day_count': split_same_day_count,
+            'flagged_rows': flagged_rows,
         }
 
     @staticmethod

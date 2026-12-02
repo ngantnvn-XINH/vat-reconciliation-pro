@@ -317,6 +317,37 @@ def clean_invoice_num(val: Any) -> str:
     return s
 
 
+def normalize_mst(val: Any) -> str:
+    """
+    Chuẩn hóa MST (học từ công thức TCUU_TT_USER_011026):
+    - Xử lý MST bị Excel cắt mất số 0 ở đầu:
+      + 9 chữ số -> '0' + 9 số (10 số)
+      + 10 chữ số -> giữ nguyên
+      + 12 chữ số (không bắt đầu bằng '0') -> '0' + 9 số + '-' + 3 số cuối (14 ký tự)
+      + 13 chữ số -> 10 số + '-' + 3 số cuối (14 ký tự)
+      + Đã có dạng 10-3 (14 ký tự) -> giữ nguyên
+    """
+    if val is None:
+        return ''
+    s = str(val).strip().replace(' ', '')
+    if not s:
+        return ''
+    if re.fullmatch(r'\d+\.0', s):
+        s = s[:-2]
+    digits = re.sub(r'\D', '', s)
+    if not digits:
+        return s
+    if len(digits) == 9:
+        return '0' + digits
+    if len(digits) == 10:
+        return digits
+    if len(digits) == 12 and not digits.startswith('0'):
+        return f"0{digits[:9]}-{digits[9:]}"
+    if len(digits) == 13:
+        return f"{digits[:10]}-{digits[10:]}"
+    return s
+
+
 def normalize_ky_hieu(ky_hieu: str, mau_so: str = "") -> str:
     """
     Chuẩn hóa ký hiệu hóa đơn để khớp giữa TCT ('1C24TAA') và Bảng kê nội bộ ('C24TAA' + mẫu số '1'):
@@ -541,9 +572,7 @@ class ExcelNormalizer:
             if not so_hd and not dt_str:
                 continue
                 
-            mst = clean_str(get_val('mst_effective'))
-            if re.fullmatch(r'\d+\.0', mst):
-                mst = mst[:-2]
+            mst = normalize_mst(get_val('mst_effective'))
             ten_dt = clean_str(get_val('ten_effective'))
             dien_giai = clean_str(get_val('dien_giai'))
             ky_hieu = normalize_ky_hieu(clean_str(get_val('ky_hieu')), clean_str(get_val('mau_so')))
