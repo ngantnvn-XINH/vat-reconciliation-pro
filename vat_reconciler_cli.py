@@ -20,6 +20,7 @@ from reconciler import VatReconciler
 from excel_exporter import ReconciliationReportExporter
 from mst_lookup import MstLookupEngine
 from vat_rate_auditor import audit_excel_sources
+from taxpayer_status_checker import load_taxpayer_directory, screen_invoices_against_directory
 
 
 def main():
@@ -37,6 +38,8 @@ def main():
 
     parser.add_argument('--rate-audit', help="File hoặc Thư mục Excel/CSV cần rà soát thuế suất GTGT (Sổ tay 2020-2026)", default=None)
     parser.add_argument('--rate-out', help="Đường dẫn file Excel xuất kết quả Sổ tay Kiểm tra Thuế suất GTGT", default="KetQua_RaSoat_ThueSuat_GTGT.xlsx")
+
+    parser.add_argument('--nnt-dir', help="File hoặc Thư mục Danh bạ Trạng thái hoạt động NNT (Excel/CSV) để rà soát rủi ro hóa đơn", default=None)
     
     args = parser.parse_args()
     
@@ -146,9 +149,26 @@ def main():
             for comp in ret_rec['comparisons']:
                 diff_str = f"{comp['chenh_lech']:+,.0f}" if comp['chenh_lech'] != 0 else "0"
                 print(f"    - Chỉ tiêu {comp['chi_tieu_ma']:5s} | HĐ: {comp['so_hoa_don']:>14,.0f} | Tờ khai: {comp['so_to_khai']:>14,.0f} | Lệch: {diff_str:>14s} | {comp['danh_gia']}")
+
+    nnt_risk_report = None
+    if args.nnt_dir:
+        print(f"[*] Đang nạp Danh bạ Trạng thái hoạt động NNT: {args.nnt_dir}...")
+        nnt_sources = [p.strip() for p in args.nnt_dir.split(';') if p.strip()] if ';' in args.nnt_dir else args.nnt_dir
+        dir_map = load_taxpayer_directory(nnt_sources, log_fn=print)
+        inv_sides = []
+        final_in = in_nb_list if in_nb_list else in_gdt_list
+        final_out = out_nb_list if out_nb_list else out_gdt_list
+        if final_in:
+            inv_sides.append(("Đầu vào", final_in))
+        if final_out:
+            inv_sides.append(("Đầu ra", final_out))
+        if inv_sides and dir_map:
+            nnt_risk_report = screen_invoices_against_directory(inv_sides, dir_map)
+            tn = nnt_risk_report['totals']
+            print(f"    -> Đã rà soát {tn['total_invoices']:,} HĐ: Rủi ro cao={tn['high_risk_count']:,} | Cảnh báo={tn['warn_count']:,} | Ngoài danh bạ={tn['missing_count']:,} | An toàn={tn['safe_count']:,}")
             
     print(f"[*] Đang xuất báo cáo Excel đối chiếu: {args.out}...")
-    saved_file = ReconciliationReportExporter.export_report(args.out, in_rec, out_rec, ret_rec)
+    saved_file = ReconciliationReportExporter.export_report(args.out, in_rec, out_rec, ret_rec, nnt_risk_report=nnt_risk_report)
     print(f"\n>>> THÀNH CÔNG! Báo cáo đã lưu tại: {os.path.abspath(saved_file)}")
     print("="*70)
 

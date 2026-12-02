@@ -86,6 +86,7 @@ vat_reconciliation_pro/
 ├── excel_normalizer.py       # Bộ chuẩn hóa định dạng Excel thông minh
 ├── xml_parser.py             # Trích xuất chỉ tiêu Tờ khai 01/GTGT XML
 ├── reconciler.py             # Thuật toán đối chiếu HĐ và Tờ khai
+├── taxpayer_status_checker.py # Rà soát rủi ro hóa đơn theo Danh bạ Trạng thái NNT
 ├── vat_rate_auditor.py       # Sổ tay Kiểm tra Thuế suất GTGT (8 kỳ 2020-2026)
 ├── excel_exporter.py         # Xuất báo cáo Excel đối chiếu chuyên sâu
 ├── vat_reconciler_gui.py     # Giao diện Desktop GUI (Tkinter)

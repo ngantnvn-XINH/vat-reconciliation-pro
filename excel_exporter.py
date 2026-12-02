@@ -21,7 +21,8 @@ class ReconciliationReportExporter:
         output_path: str,
         in_reconciliation: Optional[Dict[str, Any]] = None,
         out_reconciliation: Optional[Dict[str, Any]] = None,
-        return_reconciliation: Optional[Dict[str, Any]] = None
+        return_reconciliation: Optional[Dict[str, Any]] = None,
+        nnt_risk_report: Optional[Dict[str, Any]] = None,
     ) -> str:
         wb = openpyxl.Workbook()
         default_sheet = wb.active
@@ -537,6 +538,111 @@ class ReconciliationReportExporter:
                     ws_risk.cell(rr, c).border = border_thin
 
             ws_risk.freeze_panes = 'A5'
+
+        # ==========================================
+        # 5. SHEET RÀ SOÁT RỦI RO TRẠNG THÁI HOẠT ĐỘNG NNT (NẾU CÓ DANH BẠ NNT)
+        # ==========================================
+        if nnt_risk_report:
+            ws_nnt = wb.create_sheet(title='Rủi ro Trạng thái NNT')
+            ws_nnt.views.sheetView[0].showGridLines = True
+
+            tot_nnt = nnt_risk_report.get('totals', {})
+            ws_nnt.cell(1, 1, "BÁO CÁO RÀ SOÁT RỦI RO HÓA ĐƠN THEO DANH BẠ TRẠNG THÁI NGƯỜI NỘP THUẾ").font = font_title
+            ws_nnt.cell(
+                2, 1,
+                f"Đã đối chiếu {tot_nnt.get('total_invoices', 0):,} HĐ với {nnt_risk_report.get('directory_count', 0):,} MST trong danh bạ | "
+                f"Rủi ro cao: {tot_nnt.get('high_risk_count', 0):,} HĐ | "
+                f"Cảnh báo: {tot_nnt.get('warn_count', 0):,} HĐ | "
+                f"Ngoài danh bạ/Thiếu MST: {tot_nnt.get('missing_count', 0):,} HĐ | "
+                f"An toàn: {tot_nnt.get('safe_count', 0):,} HĐ"
+            ).font = font_sub
+
+            # Bảng 1: Tổng hợp theo MST
+            ws_nnt.cell(4, 1, "1. TỔNG HỢP THEO MÃ SỐ THUẾ CÓ RỦI RO / CẢNH BÁO").font = font_bold
+            hdr_mst = [
+                "STT", "Loại HĐ", "Mã số thuế", "Tên NNT / Đối tác",
+                "Tình trạng hoạt động (Danh bạ)", "Ngày ngừng/thay đổi",
+                "Số lượng HĐ", "Tổng doanh số", "Tổng tiền thuế", "Đánh giá rủi ro"
+            ]
+            for c, h in enumerate(hdr_mst, 1):
+                cell = ws_nnt.cell(5, c, h)
+                cell.font = font_header; cell.fill = fill_header
+                cell.alignment = align_center; cell.border = border_thin
+            ws_nnt.row_dimensions[5].height = 28
+
+            mst_sum = nnt_risk_report.get('mst_summary', [])
+            rr = 6
+            if not mst_sum:
+                ws_nnt.cell(rr, 1, "100% hóa đơn có MST đang hoạt động an toàn theo Danh bạ NNT cung cấp.").font = font_ok
+                rr += 2
+            else:
+                for idx, item in enumerate(mst_sum, 1):
+                    vals = [
+                        idx, item.get('loai_hd', ''), item.get('mst', ''), item.get('ten_nnt', ''),
+                        item.get('tinh_trang_nnt', ''), item.get('ngay_thay_doi_nnt', ''),
+                        item.get('so_luong_hd', 0), item.get('tong_doanh_so', 0.0),
+                        item.get('tong_tien_thue', 0.0), item.get('ket_qua_rui_ro', ''),
+                    ]
+                    r_text = str(item.get('ket_qua_rui_ro', ''))
+                    for c, val in enumerate(vals, 1):
+                        cell = ws_nnt.cell(rr, c, val)
+                        cell.border = border_thin; cell.font = font_regular
+                        if c in (1, 2, 3, 6):
+                            cell.alignment = align_center
+                        elif c in (7, 8, 9):
+                            cell.alignment = align_right; cell.number_format = '#,##0'
+                        else:
+                            cell.alignment = align_left
+                        if c == 10:
+                            if 'RỦI RO' in r_text:
+                                cell.font = font_alert; cell.fill = fill_alert
+                            else:
+                                cell.font = font_bold; cell.fill = fill_warn
+                    rr += 1
+                rr += 1
+
+            # Bảng 2: Chi tiết từng hóa đơn có rủi ro / cảnh báo
+            flagged = nnt_risk_report.get('flagged_rows', [])
+            ws_nnt.cell(rr, 1, "2. CHI TIẾT TỪNG HÓA ĐƠN RỦI RO / CẦN KIỂM TRA THEO DANH BẠ NNT").font = font_bold
+            rr += 1
+            hdr_det = [
+                "STT", "Loại HĐ", "Số HĐ", "Ký hiệu", "Ngày HĐ", "Mã số thuế",
+                "Tên đối tác trên HĐ", "Tên NNT trên Danh bạ", "Tình trạng hoạt động",
+                "Ngày ngừng/thay đổi", "Tiền hàng", "Tiền thuế", "Kết quả rà soát rủi ro"
+            ]
+            for c, h in enumerate(hdr_det, 1):
+                cell = ws_nnt.cell(rr, c, h)
+                cell.font = font_header; cell.fill = fill_header
+                cell.alignment = align_center; cell.border = border_thin
+            ws_nnt.row_dimensions[rr].height = 28
+            rr += 1
+
+            for idx, item in enumerate(flagged, 1):
+                vals = [
+                    idx, item.get('loai_hd', ''), item.get('so_hd', ''), item.get('ky_hieu', ''),
+                    item.get('ngay_hd', ''), item.get('mst', ''), item.get('ten_doi_tac_hd', ''),
+                    item.get('ten_nnt_danh_ba', ''), item.get('tinh_trang_nnt', ''),
+                    item.get('ngay_thay_doi_nnt', ''), item.get('doanh_so', 0.0),
+                    item.get('tien_thue', 0.0), item.get('ket_qua_rui_ro', ''),
+                ]
+                r_text = str(item.get('ket_qua_rui_ro', ''))
+                for c, val in enumerate(vals, 1):
+                    cell = ws_nnt.cell(rr, c, val)
+                    cell.border = border_thin; cell.font = font_regular
+                    if c in (1, 2, 3, 4, 5, 6, 10):
+                        cell.alignment = align_center
+                    elif c in (11, 12):
+                        cell.alignment = align_right; cell.number_format = '#,##0'
+                    else:
+                        cell.alignment = align_left
+                    if c == 13:
+                        if 'RỦI RO' in r_text:
+                            cell.font = font_alert; cell.fill = fill_alert
+                        else:
+                            cell.font = font_bold; cell.fill = fill_warn
+                rr += 1
+
+            ws_nnt.freeze_panes = 'A6'
         
         if len(wb.sheetnames) > 1 and default_sheet.title in wb.sheetnames:
             wb.remove(default_sheet)

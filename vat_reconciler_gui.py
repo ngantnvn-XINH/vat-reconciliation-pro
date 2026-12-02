@@ -20,6 +20,7 @@ from reconciler import VatReconciler
 from excel_exporter import ReconciliationReportExporter
 from mst_lookup import MstLookupEngine
 from vat_rate_auditor import audit_excel_sources
+from taxpayer_status_checker import load_taxpayer_directory, screen_invoices_against_directory
 
 
 class VatReconcilerApp:
@@ -35,6 +36,7 @@ class VatReconcilerApp:
         self.var_out_gdt = tk.StringVar()
         self.var_out_nb = tk.StringVar()
         self.var_xml_return = tk.StringVar()
+        self.var_nnt_dir = tk.StringVar()
         self.var_out_file = tk.StringVar(value=os.path.abspath("BaoCao_DoiChieu_ThueGTGT.xlsx"))
         self.last_output_path = None
 
@@ -167,17 +169,18 @@ class VatReconcilerApp:
         add_multi_source_row(grp_input, 2, "HĐĐT Bán ra (Tải từ TCT):", self.var_out_gdt, excel_types)
         add_multi_source_row(grp_input, 3, "Bảng kê Bán ra (Nội bộ):", self.var_out_nb, excel_types)
         add_multi_source_row(grp_input, 4, "Tờ khai thuế 01/GTGT (XML):", self.var_xml_return, xml_types)
+        add_multi_source_row(grp_input, 5, "Danh bạ Trạng thái NNT (Rủi ro):", self.var_nnt_dir, excel_types)
         
         lbl_out = tk.Label(grp_input, text="Nơi lưu file Excel kết quả:", width=28, anchor="w", font=("Segoe UI", 9, "bold"))
-        lbl_out.grid(row=5, column=0, sticky="w", pady=(8, 3))
+        lbl_out.grid(row=6, column=0, sticky="w", pady=(8, 3))
         entry_out = tk.Entry(grp_input, textvariable=self.var_out_file, font=("Segoe UI", 9))
-        entry_out.grid(row=5, column=1, sticky="ew", padx=5, pady=(8, 3))
+        entry_out.grid(row=6, column=1, sticky="ew", padx=5, pady=(8, 3))
         def browse_out():
             fn = filedialog.asksaveasfilename(defaultextension=".xlsx", filetypes=[("Excel Files", "*.xlsx")])
             if fn:
                 self.var_out_file.set(os.path.normpath(fn))
         btn_out = tk.Button(grp_input, text="Đổi vị trí lưu...", command=browse_out, width=15, bg="#E1EBF5", font=("Segoe UI", 8))
-        btn_out.grid(row=5, column=2, padx=2, pady=(8, 3))
+        btn_out.grid(row=6, column=2, padx=2, pady=(8, 3))
         
         btn_frame = tk.Frame(main_frame)
         btn_frame.pack(fill=tk.X, pady=(0, 10))
@@ -665,10 +668,34 @@ class VatReconcilerApp:
                         ))
                 else:
                     self.log("   [!] Không tìm thấy tờ khai XML 01/GTGT hợp lệ nào trong đường dẫn đã chọn.")
+
+            nnt_risk_report = None
+            nnt_dir_path = self.var_nnt_dir.get().strip()
+            if nnt_dir_path:
+                self.log(f"[*] Đang nạp Danh bạ Trạng thái hoạt động NNT để rà soát rủi ro hóa đơn...")
+                nnt_sources = [p.strip() for p in nnt_dir_path.split(";") if p.strip()]
+                dir_map = load_taxpayer_directory(nnt_sources, log_fn=self.log)
+                final_in = in_nb_list if in_nb_list else in_gdt_list
+                final_out = out_nb_list if out_nb_list else out_gdt_list
+                inv_sides = []
+                if final_in:
+                    inv_sides.append(("Đầu vào", final_in))
+                if final_out:
+                    inv_sides.append(("Đầu ra", final_out))
+                if inv_sides and dir_map:
+                    nnt_risk_report = screen_invoices_against_directory(inv_sides, dir_map)
+                    tn = nnt_risk_report["totals"]
+                    self.log(
+                        f"   => Rà soát {tn['total_invoices']:,} HĐ với {len(dir_map):,} MST danh bạ: "
+                        f"Rủi ro cao: {tn['high_risk_count']:,} HĐ | Cảnh báo: {tn['warn_count']:,} HĐ | "
+                        f"Ngoài danh bạ/Thiếu MST: {tn['missing_count']:,} HĐ | An toàn: {tn['safe_count']:,} HĐ."
+                    )
+                elif not dir_map:
+                    self.log("   [!] Không đọc được dữ liệu MST nào từ file Danh bạ NNT đã chọn.")
                     
             out_path = self.var_out_file.get().strip()
             self.log(f"[*] Xuất báo cáo Excel chuyên sâu ra: {out_path}...")
-            saved = ReconciliationReportExporter.export_report(out_path, in_rec, out_rec, ret_rec)
+            saved = ReconciliationReportExporter.export_report(out_path, in_rec, out_rec, ret_rec, nnt_risk_report=nnt_risk_report)
             self.last_output_path = os.path.abspath(saved)
             
             self.log(f"\n>>> ĐỐI CHIẾU HOÀN TẤT THÀNH CÔNG!")

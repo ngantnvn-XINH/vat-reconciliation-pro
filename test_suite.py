@@ -509,6 +509,78 @@ def test_vat_rate_auditor_and_export():
     print(">>> PASS: Sổ tay Kiểm tra Thuế suất GTGT (8 kỳ chính sách) & Xuất Excel hợp lệ XML 100%.\n")
 
 
+def test_taxpayer_status_directory_screening():
+    print("=== 8. TEST RÀ SOÁT RỦI RO HÓA ĐƠN THEO DANH BẠ TRẠNG THÁI NNT ===")
+    import datetime
+    import zipfile
+    import xml.etree.ElementTree as ET
+    from taxpayer_status_checker import load_taxpayer_directory, screen_invoices_against_directory
+    from excel_exporter import ReconciliationReportExporter
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        dir_xlsx = os.path.join(tmpdir, 'danh_ba_nnt_gia_lap.xlsx')
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.append(['STT', 'Mã số thuế', 'Tên người nộp thuế', 'Tình trạng hoạt động', 'Ngày ngừng/thay đổi', 'Địa chỉ'])
+        ws.append([1, '0100000001', 'Cong ty Gia Lap A', 'Đang hoạt động (đã được cấp GCN ĐKT)', '', 'Ha Noi'])
+        ws.append([2, '0100000002', 'Cong ty Gia Lap B', 'NNT không hoạt động tại địa chỉ đã đăng ký', '2024-05-01', 'TP HCM'])
+        ws.append([3, '0100000003', 'Cong ty Gia Lap C', 'Tạm ngừng kinh doanh có thời hạn', '2024-06-01', 'Da Nang'])
+        wb.save(dir_xlsx)
+
+        dir_map = load_taxpayer_directory(dir_xlsx)
+        assert len(dir_map) == 3
+        assert 'An toàn' in dir_map['0100000001']['rui_ro']
+        assert 'RỦI RO CAO' in dir_map['0100000002']['rui_ro']
+        assert 'CẢNH BÁO' in dir_map['0100000003']['rui_ro']
+
+        in_invoices = [
+            {
+                'so_hd': '0000001', 'ky_hieu': '1C24TAA', 'ngay_hd': '10/04/2024',
+                'ngay_hd_date': datetime.date(2024, 4, 10), 'mst': '0100000001',
+                'ten_doi_tac': 'Cong ty Gia Lap A', 'doanh_so': 10_000_000.0, 'tien_thue': 1_000_000.0,
+                'source_file': 'hd_in.xlsx',
+            },
+            {
+                'so_hd': '0000002', 'ky_hieu': '1C24TBB', 'ngay_hd': '15/06/2024',
+                'ngay_hd_date': datetime.date(2024, 6, 15), 'mst': '0100000002',
+                'ten_doi_tac': 'Cong ty Gia Lap B', 'doanh_so': 25_000_000.0, 'tien_thue': 2_500_000.0,
+                'source_file': 'hd_in.xlsx',
+            },
+            {
+                'so_hd': '0000003', 'ky_hieu': '1C24TCC', 'ngay_hd': '20/06/2024',
+                'ngay_hd_date': datetime.date(2024, 6, 20), 'mst': '0100000003',
+                'ten_doi_tac': 'Cong ty Gia Lap C', 'doanh_so': 5_000_000.0, 'tien_thue': 500_000.0,
+                'source_file': 'hd_in.xlsx',
+            },
+            {
+                'so_hd': '0000004', 'ky_hieu': '1C24TDD', 'ngay_hd': '25/06/2024',
+                'ngay_hd_date': datetime.date(2024, 6, 25), 'mst': '0109999999',
+                'ten_doi_tac': 'Cong ty Ngoai Danh Ba', 'doanh_so': 3_000_000.0, 'tien_thue': 300_000.0,
+                'source_file': 'hd_in.xlsx',
+            },
+        ]
+
+        res = screen_invoices_against_directory([('Đầu vào', in_invoices)], dir_map)
+        t = res['totals']
+        assert t['total_invoices'] == 4
+        assert t['safe_count'] == 1
+        assert t['high_risk_count'] == 1
+        assert t['warn_count'] == 1
+        assert t['missing_count'] == 1
+        assert 'RỦI RO ĐẶC BIỆT CAO' in res['flagged_rows'][0]['ket_qua_rui_ro']
+
+        out_xlsx = os.path.join(tmpdir, 'bao_cao_nnt_risk.xlsx')
+        ReconciliationReportExporter.export_report(out_xlsx, nnt_risk_report=res)
+        with zipfile.ZipFile(out_xlsx, 'r') as zf:
+            for xf in [n for n in zf.namelist() if n.endswith('.xml') or n.endswith('.rels')]:
+                ET.fromstring(zf.read(xf))
+        wb_out = openpyxl.load_workbook(out_xlsx, data_only=True)
+        assert 'Rủi ro Trạng thái NNT' in wb_out.sheetnames
+        wb_out.close()
+
+    print(">>> PASS: Rà soát rủi ro hóa đơn theo Danh bạ Trạng thái NNT & Xuất Excel hợp lệ XML 100%.\n")
+
+
 if __name__ == '__main__':
     test_excel_normalizer_multi_files_and_folders()
     test_xml_parser_single_and_folder()
@@ -517,6 +589,7 @@ if __name__ == '__main__':
     test_mst_normalization_and_risk_formulas()
     test_output_rate_check_and_adj_37_38()
     test_vat_rate_auditor_and_export()
+    test_taxpayer_status_directory_screening()
     print("=================================================================")
-    print(" TẤT CẢ 7 TEST CASES ĐỀU PASS 100%! HỆ THỐNG SẴN SÀNG SẢN XUẤT. ")
+    print(" TẤT CẢ 8 TEST CASES ĐỀU PASS 100%! HỆ THỐNG SẴN SÀNG SẢN XUẤT. ")
     print("=================================================================")
