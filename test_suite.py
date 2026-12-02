@@ -521,14 +521,15 @@ def test_taxpayer_status_directory_screening():
         dir_xlsx = os.path.join(tmpdir, 'danh_ba_nnt_gia_lap.xlsx')
         wb = openpyxl.Workbook()
         ws = wb.active
-        ws.append(['STT', 'Mã số thuế', 'Tên người nộp thuế', 'Tình trạng hoạt động', 'Ngày ngừng/thay đổi', 'Địa chỉ'])
-        ws.append([1, '0100000001', 'Cong ty Gia Lap A', 'Đang hoạt động (đã được cấp GCN ĐKT)', '', 'Ha Noi'])
-        ws.append([2, '0100000002', 'Cong ty Gia Lap B', 'NNT không hoạt động tại địa chỉ đã đăng ký', '2024-05-01', 'TP HCM'])
-        ws.append([3, '0100000003', 'Cong ty Gia Lap C', 'Tạm ngừng kinh doanh có thời hạn', '2024-06-01', 'Da Nang'])
+        ws.append(['STT', 'Mã số thuế', 'Người nộp thuế', 'Tên người nộp thuế', 'Tình trạng hoạt động', 'Ngày ngừng/thay đổi', 'Địa chỉ'])
+        ws.append([1, '0100000001', 'MA_KHONG_PHAI_TEN_1', 'Cong ty Gia Lap A', 'Đang hoạt động (đã được cấp GCN ĐKT)', '', 'Ha Noi'])
+        ws.append([2, '0100000002', 'MA_KHONG_PHAI_TEN_2', 'Cong ty Gia Lap B', 'NNT không hoạt động tại địa chỉ đã đăng ký', '2024-05-01', 'TP HCM'])
+        ws.append([3, '0100000003', 'MA_KHONG_PHAI_TEN_3', 'Cong ty Gia Lap C', 'Tạm ngừng kinh doanh có thời hạn', '2024-06-01', 'Da Nang'])
         wb.save(dir_xlsx)
 
         dir_map = load_taxpayer_directory(dir_xlsx)
         assert len(dir_map) == 3
+        assert dir_map['0100000001']['ten_nnt'] == 'Cong ty Gia Lap A'
         assert 'An toàn' in dir_map['0100000001']['rui_ro']
         assert 'RỦI RO CAO' in dir_map['0100000002']['rui_ro']
         assert 'CẢNH BÁO' in dir_map['0100000003']['rui_ro']

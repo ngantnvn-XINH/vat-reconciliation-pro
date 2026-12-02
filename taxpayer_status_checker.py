@@ -71,10 +71,12 @@ def _detect_directory_headers(rows: List[List[Any]]) -> Tuple[int, Dict[str, int
                 col_map["mst"] = c_idx
                 continue
 
-            if "ten_nnt" not in col_map and any(
-                k in h for k in ("tên doanh nghiệp", "tên người nộp thuế", "tên nnt", "ten nnt", "tên đơn vị", "người nộp thuế", "tên công ty")
+            if any(
+                k in h for k in ("tên người nộp thuế", "ten nguoi nop thue", "tên doanh nghiệp", "tên nnt", "ten nnt", "tên đơn vị", "tên công ty")
             ):
-                col_map["ten_nnt"] = c_idx
+                # Ưu tiên cột "Tên người nộp thuế" / "Tên doanh nghiệp", tuyệt đối không lấy cột "Người nộp thuế"
+                if "ten_nnt" not in col_map or "tên người nộp thuế" in h or "ten nguoi nop thue" in h:
+                    col_map["ten_nnt"] = c_idx
                 continue
 
             if "tinh_trang" not in col_map and any(
