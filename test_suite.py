@@ -339,12 +339,65 @@ def test_mst_normalization_and_risk_formulas():
     print(">>> PASS: Chuẩn hóa MST & Rà soát trùng 4ĐK / Tổng cùng ngày 20tr-5tr hoạt động chính xác 100%.\n")
 
 
+def test_output_rate_check_and_adj_37_38():
+    print("=== 6. TEST KIỂM TRA NHÂN SAI THUẾ SUẤT BÁN RA & ĐỐI CHIẾU [37]/[38] ===")
+    import tempfile
+    out_invoices = [
+        {'so_hd': '001', 'ngay_hd': '2025-02-10', 'doanh_so': 100_000_000, 'thue_suat_float': 0.05, 'thue_suat_text': '5%', 'tien_thue': 8_000_000},  # Sai! 5% của 100tr phải là 5tr
+    ]
+    mock_vat = {
+        'ten_nnt': 'CTY GIA LAP VAT', 'ma_so_thue': '0310000777', 'ky_tinh_thue': 'T01-T02/2025 (2 kỳ)',
+        'ct23': 0, 'ct24': 0, 'ct25': 0, 'ct26': 0, 'ct29': 0,
+        'ct30': 100_000_000, 'ct31': 8_000_000,
+        'ct32': 200_000_000, 'ct33': 25_000_000,  # > 10% (20tr)!
+        'ct32a': 0, 'ct34': 300_000_000, 'ct35': 33_000_000,
+        'ct37': 1_500_000, 'ct38': 4_000_000,
+        'periods_detail': [
+            {'period_key': '01/2025', 'lan_ke_khai': 0, 'ngay_nop': '2025-02-18', 'file_name': 't01.xml',
+             'ct22': 0, 'ct23': 0, 'ct24': 0, 'ct25': 0, 'ct26': 0, 'ct29': 0,
+             'ct30': 100_000_000, 'ct31': 8_000_000, 'ct32': 0, 'ct33': 0, 'ct34': 100_000_000, 'ct35': 8_000_000,
+             'ct40': 8_000_000, 'ct43': 0, 'ct37': 1_500_000, 'ct38': 0},
+            {'period_key': '02/2025', 'lan_ke_khai': 0, 'ngay_nop': '2025-03-19', 'file_name': 't02.xml',
+             'ct22': 0, 'ct23': 0, 'ct24': 0, 'ct25': 0, 'ct26': 0, 'ct29': 0,
+             'ct30': 0, 'ct31': 0, 'ct32': 200_000_000, 'ct33': 25_000_000, 'ct34': 200_000_000, 'ct35': 25_000_000,
+             'ct40': 25_000_000, 'ct43': 0, 'ct37': 0, 'ct38': 4_000_000},
+        ],
+    }
+    ret_rec = VatReconciler.reconcile_with_vat_return([], out_invoices, mock_vat)
+    rc = ret_rec['rate_check']
+    assert rc['err_5_pct'] is True
+    assert rc['diff_5_pct'] == 3_000_000
+    assert rc['err_10_pct'] is True
+    assert rc['net_adj_38_37'] == 2_500_000
+    assert rc['output_rate_error_count'] == 1
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        out_x = os.path.join(tmpdir, "rate_37_38.xlsx")
+        ReconciliationReportExporter.export_report(out_x, return_reconciliation=ret_rec)
+        wb = openpyxl.load_workbook(out_x, data_only=False)
+        ws_sum = wb['Đối chiếu Tờ khai GTGT']
+        codes = [ws_sum.cell(r, 1).value for r in range(5, ws_sum.max_row + 1)]
+        for expected in ('[37]', '[38]', 'KT-TS5', 'KT-TS10', '[38]-[37]'):
+            assert expected in codes, f"Thiếu dòng {expected} trên Đối chiếu Tờ khai GTGT"
+
+        ws_per = wb['Chi tiết Tờ khai theo Kỳ']
+        assert ws_per['T4'].value == '[37] ĐC giảm kỳ trước'
+        assert ws_per['U4'].value == '[38] ĐC tăng kỳ trước'
+        assert ws_per['T5'].value == 1_500_000
+        assert ws_per['U6'].value == 4_000_000
+        assert ws_per['V5'].value == '=U5-T5'
+        assert ws_per['W5'].value == '=M5-ROUND(L5*0.05,0)'
+        assert str(ws_per['X5'].value).startswith('=IF(')
+    print(">>> PASS: Kiểm tra nhân sai thuế suất bán ra & đối chiếu [37]/[38] hoạt động chính xác 100%.\n")
+
+
 if __name__ == '__main__':
     test_excel_normalizer_multi_files_and_folders()
     test_xml_parser_single_and_folder()
     test_reconciler_and_export()
     test_mst_lookup_and_directory_export()
     test_mst_normalization_and_risk_formulas()
+    test_output_rate_check_and_adj_37_38()
     print("=================================================================")
-    print(" TẤT CẢ 5 TEST CASES ĐỀU PASS 100%! HỆ THỐNG SẴN SÀNG SẢN XUẤT. ")
+    print(" TẤT CẢ 6 TEST CASES ĐỀU PASS 100%! HỆ THỐNG SẴN SÀNG SẢN XUẤT. ")
     print("=================================================================")

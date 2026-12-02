@@ -103,7 +103,7 @@ class ReconciliationReportExporter:
                 if comp['danh_gia'] == 'Khớp 100%':
                     c_dg.font = font_ok
                     c_dg.fill = fill_ok
-                elif 'Lệch nhỏ' in comp['danh_gia']:
+                elif 'Lệch nhỏ' in comp['danh_gia'] or 'Có ĐC' in comp['danh_gia']:
                     c_dg.font = font_bold
                     c_dg.fill = fill_warn
                 else:
@@ -111,6 +111,84 @@ class ReconciliationReportExporter:
                     c_dg.fill = fill_alert
                     c_diff.font = font_alert
                     
+                for c in range(1, 8):
+                    ws_summary.cell(curr_row, c).border = border_thin
+                curr_row += 1
+
+            # Kiểm tra nhân sai thuế suất bán ra & ảnh hưởng [37]/[38] ngay dưới bảng đối chiếu
+            rate_chk = return_reconciliation.get('rate_check') or {}
+            row_map_ret = {
+                ws_summary.cell(r_i, 1).value: r_i
+                for r_i in range(5, curr_row)
+                if ws_summary.cell(r_i, 1).value
+            }
+            if '[30]' in row_map_ret and '[31]' in row_map_ret:
+                r30, r31 = row_map_ret['[30]'], row_map_ret['[31]']
+                ws_summary.cell(curr_row, 1, 'KT-TS5').alignment = align_center
+                ws_summary.cell(curr_row, 2, 'Kiểm tra nhân sai thuế suất 5% bán ra ([31] vs [30]*5%)').alignment = align_left
+                ws_summary.cell(curr_row, 3, 'Kiểm tra thuế suất').alignment = align_center
+                c_exp5 = ws_summary.cell(curr_row, 4, f"=ROUND(E{r30}*0.05,0)")
+                c_exp5.number_format = '#,##0'; c_exp5.alignment = align_right
+                c_act5 = ws_summary.cell(curr_row, 5, f"=E{r31}")
+                c_act5.number_format = '#,##0'; c_act5.alignment = align_right
+                c_df5 = ws_summary.cell(curr_row, 6, f"=E{curr_row}-D{curr_row}")
+                c_df5.number_format = '#,##0'; c_df5.alignment = align_right
+                c_st5 = ws_summary.cell(curr_row, 7, f'=IF(ABS(F{curr_row})>1000,"SAI THUẾ SUẤT 5% - CẦN RÀ SOÁT","Khớp 100%")')
+                c_st5.alignment = align_center
+                if rate_chk.get('err_5_pct'):
+                    c_st5.font = font_alert; c_st5.fill = fill_alert
+                else:
+                    c_st5.font = font_ok; c_st5.fill = fill_ok
+                for c in range(1, 8):
+                    ws_summary.cell(curr_row, c).border = border_thin
+                curr_row += 1
+
+            if '[32]' in row_map_ret and '[33]' in row_map_ret:
+                r32, r33 = row_map_ret['[32]'], row_map_ret['[33]']
+                ws_summary.cell(curr_row, 1, 'KT-TS10').alignment = align_center
+                ws_summary.cell(curr_row, 2, 'Kiểm tra nhân sai thuế suất 8%/10% bán ra ([33] vs [32])').alignment = align_left
+                ws_summary.cell(curr_row, 3, 'Kiểm tra thuế suất').alignment = align_center
+                c_exp10 = ws_summary.cell(curr_row, 4, f"=ROUND(E{r32}*0.1,0)")
+                c_exp10.number_format = '#,##0'; c_exp10.alignment = align_right
+                c_act10 = ws_summary.cell(curr_row, 5, f"=E{r33}")
+                c_act10.number_format = '#,##0'; c_act10.alignment = align_right
+                c_df10 = ws_summary.cell(curr_row, 6, f"=E{curr_row}-D{curr_row}")
+                c_df10.number_format = '#,##0'; c_df10.alignment = align_right
+                c_st10 = ws_summary.cell(
+                    curr_row, 7,
+                    f'=IF(AND(E{r32}>0,OR(E{r33}<ROUND(E{r32}*0.08,0)-1000,E{r33}>ROUND(E{r32}*0.1,0)+1000)),"NGHI VẤN NHÂN SAI THUẾ SUẤT 8%/10%","Hợp lệ (8%-10%)")'
+                )
+                c_st10.alignment = align_center
+                if rate_chk.get('err_10_pct'):
+                    c_st10.font = font_alert; c_st10.fill = fill_alert
+                else:
+                    c_st10.font = font_ok; c_st10.fill = fill_ok
+                for c in range(1, 8):
+                    ws_summary.cell(curr_row, c).border = border_thin
+                curr_row += 1
+
+            if '[37]' in row_map_ret and '[38]' in row_map_ret:
+                r37, r38 = row_map_ret['[37]'], row_map_ret['[38]']
+                ws_summary.cell(curr_row, 1, '[38]-[37]').alignment = align_center
+                ws_summary.cell(curr_row, 2, 'Ảnh hưởng thuần điều chỉnh các kỳ trước ([38] - [37])').alignment = align_left
+                ws_summary.cell(curr_row, 3, 'Điều chỉnh kỳ trước').alignment = align_center
+                ws_summary.cell(curr_row, 4, 0).number_format = '#,##0'
+                c_net = ws_summary.cell(curr_row, 5, f"=E{r38}-E{r37}")
+                c_net.number_format = '#,##0'; c_net.alignment = align_right
+                c_ndf = ws_summary.cell(curr_row, 6, f"=E{curr_row}")
+                c_ndf.number_format = '#,##0'; c_ndf.alignment = align_right
+                inv_err_cnt = int(rate_chk.get('output_rate_error_count', 0) or 0)
+                note_msg = (
+                    f"Phát hiện {inv_err_cnt} HĐ bán ra lệch tiền thuế"
+                    if inv_err_cnt > 0
+                    else '=IF(E' + str(curr_row) + '<>0,"Có biến động ĐC [37]/[38]","Không phát sinh ĐC")'
+                )
+                c_nst = ws_summary.cell(curr_row, 7, note_msg)
+                c_nst.alignment = align_center
+                if inv_err_cnt > 0 or abs(rate_chk.get('net_adj_38_37', 0)) > 0:
+                    c_nst.font = font_bold; c_nst.fill = fill_warn
+                else:
+                    c_nst.font = font_ok; c_nst.fill = fill_ok
                 for c in range(1, 8):
                     ws_summary.cell(curr_row, c).border = border_thin
                 curr_row += 1
@@ -140,7 +218,10 @@ class ReconciliationReportExporter:
                     '[22] Khấu trừ kỳ trước', '[23] GT mua vào', '[24] Thuế mua vào', '[25] Thuế được khấu trừ',
                     '[26] Bán ra KCT', '[29] Bán ra 0%', '[30] Bán ra 5%', '[31] Thuế 5%',
                     '[32] Bán ra 10%/8%', '[33] Thuế 10%/8%', '[34] Tổng DT bán ra', '[35] Tổng thuế bán ra',
-                    '[40] Thuế phải nộp', '[43] Khấu trừ chuyển kỳ sau'
+                    '[40] Thuế phải nộp', '[43] Khấu trừ chuyển kỳ sau',
+                    '[37] ĐC giảm kỳ trước', '[38] ĐC tăng kỳ trước',
+                    'Ảnh hưởng ĐC\n([38]-[37])', 'Chênh lệch\n[31]-[30]*5%',
+                    'Cảnh báo Thuế suất & [37]/[38]'
                 ]
                 for c_idx, h in enumerate(per_headers, 1):
                     cell = ws_per.cell(4, c_idx, h)
@@ -166,6 +247,24 @@ class ReconciliationReportExporter:
                         c_val.number_format = '#,##0'
                         c_val.alignment = align_right
 
+                    # T..X (cols 20..24): [37], [38], Ảnh hưởng ĐC ([38]-[37]), Chênh lệch [31]-[30]*5%, Cảnh báo
+                    c37 = ws_per.cell(p_row, 20, float(p.get('ct37', 0.0)))
+                    c37.number_format = '#,##0'; c37.alignment = align_right
+                    c38 = ws_per.cell(p_row, 21, float(p.get('ct38', 0.0)))
+                    c38.number_format = '#,##0'; c38.alignment = align_right
+                    c_net = ws_per.cell(p_row, 22, f"=U{p_row}-T{p_row}")
+                    c_net.number_format = '#,##0'; c_net.alignment = align_right
+                    c_ts5 = ws_per.cell(p_row, 23, f"=M{p_row}-ROUND(L{p_row}*0.05,0)")
+                    c_ts5.number_format = '#,##0'; c_ts5.alignment = align_right
+                    c_msg = ws_per.cell(
+                        p_row, 24,
+                        f'=IF(ABS(W{p_row})>1000,"SAI THUẾ SUẤT 5% ([31] vs [30]*5%)",'
+                        f'IF(AND(N{p_row}>0,OR(O{p_row}<ROUND(N{p_row}*0.08,0)-1000,O{p_row}>ROUND(N{p_row}*0.1,0)+1000)),'
+                        f'"NGHI VẤN THUẾ SUẤT 8%/10% ([33] vs [32])",'
+                        f'IF(OR(T{p_row}>0,U{p_row}>0),"CÓ ĐC [37]/[38] - KIỂM TRA KHBS","OK")))'
+                    )
+                    c_msg.alignment = align_left
+
                     for c in range(1, len(per_headers) + 1):
                         ws_per.cell(p_row, c).border = border_thin
                     p_row += 1
@@ -189,6 +288,16 @@ class ReconciliationReportExporter:
                     c_sum.font = font_bold
                     c_sum.number_format = '#,##0'
                     c_sum.alignment = align_right
+
+                for col_idx in (20, 21, 22, 23):
+                    col_let = get_column_letter(col_idx)
+                    c_sum = ws_per.cell(p_row, col_idx, f"=SUM({col_let}5:{col_let}{p_row - 1})")
+                    c_sum.font = font_bold
+                    c_sum.number_format = '#,##0'
+                    c_sum.alignment = align_right
+                c_cnt_err = ws_per.cell(p_row, 24, f'=COUNTIF(X5:X{p_row - 1},"<>OK")&" kỳ có cảnh báo"')
+                c_cnt_err.font = font_bold
+                c_cnt_err.alignment = align_center
 
                 for c in range(1, len(per_headers) + 1):
                     cell = ws_per.cell(p_row, c)

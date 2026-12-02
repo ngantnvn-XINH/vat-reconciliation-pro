@@ -432,7 +432,60 @@ class VatReconciler:
             else:
                 c['danh_gia'] = 'LỆCH - CẦN RÀ SOÁT'
                 all_matched = False
-                
+
+        # Bổ sung đối chiếu chỉ tiêu điều chỉnh [37], [38] và kiểm tra nhân sai thuế suất bán ra
+        ct37_val = float(vat_return.get('ct37', 0) or 0)
+        ct38_val = float(vat_return.get('ct38', 0) or 0)
+        comparisons.extend([
+            {
+                'chi_tieu_ma': '[37]',
+                'ten_chi_tieu': 'Điều chỉnh giảm thuế GTGT còn được khấu trừ các kỳ trước',
+                'so_hoa_don': 0.0,
+                'so_to_khai': ct37_val,
+                'chenh_lech': -ct37_val,
+                'loai': 'Điều chỉnh kỳ trước',
+                'danh_gia': 'Có ĐC giảm [37] - Kiểm tra KHBS' if ct37_val > 0 else 'Khớp 100%',
+            },
+            {
+                'chi_tieu_ma': '[38]',
+                'ten_chi_tieu': 'Điều chỉnh tăng thuế GTGT còn được khấu trừ các kỳ trước',
+                'so_hoa_don': 0.0,
+                'so_to_khai': ct38_val,
+                'chenh_lech': ct38_val,
+                'loai': 'Điều chỉnh kỳ trước',
+                'danh_gia': 'Có ĐC tăng [38] - Kiểm tra KHBS' if ct38_val > 0 else 'Khớp 100%',
+            },
+        ])
+
+        ct30_val = float(vat_return.get('ct30', 0) or 0)
+        ct31_val = float(vat_return.get('ct31', 0) or 0)
+        ct32_val = float(vat_return.get('ct32', 0) or 0)
+        ct33_val = float(vat_return.get('ct33', 0) or 0)
+        diff_5_pct = ct31_val - round(ct30_val * 0.05)
+        err_5_pct = abs(diff_5_pct) > 1000
+        err_10_pct = ct32_val > 0 and (
+            ct33_val < round(ct32_val * 0.08) - 1000 or ct33_val > round(ct32_val * 0.10) + 1000
+        )
+
+        output_rate_errors: List[Dict[str, Any]] = []
+        for inv in out_invoices:
+            ts_f = float(inv.get('thue_suat_float', -1.0) or 0.0)
+            if ts_f < 0:
+                continue
+            ds_i = float(inv.get('doanh_so', 0) or 0)
+            thue_i = float(inv.get('tien_thue', 0) or 0)
+            exp_i = round(ds_i * ts_f)
+            if abs(thue_i - exp_i) > 1000:
+                output_rate_errors.append({
+                    'so_hd': inv.get('so_hd', ''),
+                    'ngay_hd': inv.get('ngay_hd', ''),
+                    'doanh_so': ds_i,
+                    'thue_suat': inv.get('thue_suat_text', ''),
+                    'tien_thue_hd': thue_i,
+                    'tien_thue_dung': exp_i,
+                    'chenh_lech': thue_i - exp_i,
+                })
+
         return {
             'vat_return_info': vat_return,
             'comparisons': comparisons,
@@ -440,5 +493,13 @@ class VatReconciler:
             'summary_in_doanh_so': sum_in_ds,
             'summary_in_tien_thue': sum_in_thue,
             'summary_out_doanh_so': tot_out_ds,
-            'summary_out_tien_thue': tot_out_thue
+            'summary_out_tien_thue': tot_out_thue,
+            'rate_check': {
+                'diff_5_pct': diff_5_pct,
+                'err_5_pct': err_5_pct,
+                'err_10_pct': err_10_pct,
+                'net_adj_38_37': ct38_val - ct37_val,
+                'output_rate_error_count': len(output_rate_errors),
+                'output_rate_errors': output_rate_errors,
+            },
         }
