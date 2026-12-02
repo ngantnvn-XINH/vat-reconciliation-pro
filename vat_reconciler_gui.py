@@ -86,14 +86,17 @@ class VatReconcilerApp:
         self.tab_reconcile = tk.Frame(self.notebook, padx=10, pady=8)
         self.tab_mst = tk.Frame(self.notebook, padx=10, pady=8)
         self.tab_rate = tk.Frame(self.notebook, padx=10, pady=8)
+        self.tab_hddt = tk.Frame(self.notebook, padx=10, pady=8)
 
         self.notebook.add(self.tab_reconcile, text="  1. Đối chiếu Hóa đơn & Tờ khai GTGT (Đa kỳ / Nhiều năm)  ")
         self.notebook.add(self.tab_mst, text="  2. Tra cứu Danh bạ Mã số thuế & Tình trạng hoạt động (Cục Thuế)  ")
         self.notebook.add(self.tab_rate, text="  3. Sổ tay Kiểm tra Thuế suất GTGT (2020 - 2026)  ")
+        self.notebook.add(self.tab_hddt, text="  4. Tải HĐĐT Trực tuyến (GDT + OCR)  ")
 
         self._build_reconcile_tab(self.tab_reconcile)
         self._build_mst_tab(self.tab_mst)
         self._build_rate_audit_tab(self.tab_rate)
+        self._build_hddt_tab(self.tab_hddt)
 
     def _build_reconcile_tab(self, main_frame):
         grp_input = tk.LabelFrame(
@@ -368,6 +371,18 @@ class VatReconcilerApp:
             command=self.start_mst_lookup
         )
         self.btn_mst_run.pack(side=tk.LEFT, padx=(0, 10))
+
+        self.btn_mst_main_status = tk.Button(
+            action_frame,
+            text="⚡ Lập biểu TRANG_THAI_MST_CHINH (Độc lập)",
+            font=("Segoe UI", 10, "bold"),
+            bg="#0F766E",
+            fg="white",
+            padx=12,
+            pady=6,
+            command=self.start_main_mst_status_lookup
+        )
+        self.btn_mst_main_status.pack(side=tk.LEFT, padx=(0, 10))
 
         self.btn_mst_open_excel = tk.Button(
             action_frame,
@@ -909,6 +924,202 @@ class VatReconcilerApp:
             os.startfile(self.last_rate_output_path)
         else:
             messagebox.showwarning("Chưa có file", "Chưa có file Excel rà soát thuế suất để mở!")
+
+    def start_main_mst_status_lookup(self):
+        raw_text = self.txt_mst_input.get("1.0", tk.END).strip()
+        mst_list = MstLookupEngine.extract_msts_from_text(raw_text)
+        if not mst_list and self.var_mst_files.get().strip():
+            mst_list = MstLookupEngine.extract_msts_from_files(self.var_mst_files.get().strip())
+        if not mst_list:
+            messagebox.showwarning(
+                "Chưa có Mã số thuế",
+                "Vui lòng dán danh sách MST hoặc chọn file Excel chứa MST trước!"
+            )
+            return
+
+        out_path = self.var_mst_out_file.get().strip() or "TRANG_THAI_MST_CHINH.xlsx"
+        base, ext = os.path.splitext(out_path)
+        if "TRANG_THAI_MST_CHINH" not in base.upper():
+            out_path = f"{base}_TRANG_THAI_MST_CHINH{ext or '.xlsx'}"
+
+        self.btn_mst_main_status.config(state=tk.DISABLED)
+        self.lbl_mst_status.config(text="Đang lập biểu TRANG_THAI_MST_CHINH (tách riêng khỏi CCCD)...")
+        threading.Thread(
+            target=self._run_main_mst_status_worker,
+            args=(mst_list, out_path),
+            daemon=True,
+        ).start()
+
+    def _run_main_mst_status_worker(self, mst_list, out_path):
+        try:
+            def _progress(done, total, mst):
+                self.root.after(
+                    0,
+                    lambda d=done, t=total, m=mst: self.lbl_mst_status.config(
+                        text=f"TRANG_THAI_MST_CHINH: {d}/{t} ({m})..."
+                    ),
+                )
+
+            results, skipped = MstLookupEngine.lookup_main_mst_status_batch(
+                mst_list, progress_callback=_progress
+            )
+            MstLookupEngine.export_main_mst_status_excel(results, out_path, skipped_cccd=skipped)
+            self.last_mst_output_path = out_path
+
+            def _done():
+                self.btn_mst_open_excel.config(state=tk.NORMAL)
+                self.lbl_mst_status.config(
+                    text=f"Xong TRANG_THAI_MST_CHINH: {len(results)} MST chính (bỏ qua {len(skipped)} mã CCCD/khác)."
+                )
+                messagebox.showinfo(
+                    "Hoàn tất TRANG_THAI_MST_CHINH",
+                    f"Đã lập biểu TRANG_THAI_MST_CHINH độc lập!\n"
+                    f"- Số MST chính đã kiểm tra: {len(results)}\n"
+                    f"- Số mã CCCD/khác tách riêng: {len(skipped)}\n"
+                    f"- File lưu tại: {out_path}",
+                )
+
+            self.root.after(0, _done)
+        except Exception as e:
+            err_msg = str(e)
+            self.root.after(0, lambda m=err_msg: messagebox.showerror("Lỗi TRANG_THAI_MST_CHINH", m))
+        finally:
+            self.root.after(0, lambda: self.btn_mst_main_status.config(state=tk.NORMAL))
+
+    def _build_hddt_tab(self, parent):
+        import datetime as _dt
+
+        self.var_hddt_user = tk.StringVar()
+        self.var_hddt_pass = tk.StringVar()
+        today = _dt.date.today()
+        first_day = today.replace(day=1)
+        self.var_hddt_from = tk.StringVar(value=first_day.strftime("%d/%m/%Y"))
+        self.var_hddt_to = tk.StringVar(value=today.strftime("%d/%m/%Y"))
+        self.var_hddt_dir = tk.StringVar(value="purchase")
+        self.var_hddt_sco = tk.BooleanVar(value=True)
+        self.var_hddt_out = tk.StringVar(value=os.path.join(os.getcwd(), "HDDT_TaiVe.xlsx"))
+
+        grp = tk.LabelFrame(
+            parent,
+            text="  Tải Hóa đơn Điện tử trực tiếp từ hoadondientu.gdt.gov.vn (OCR Worker cô lập)  ",
+            font=("Segoe UI", 10, "bold"),
+            fg="#1F4E79",
+            padx=12,
+            pady=10,
+        )
+        grp.pack(fill=tk.X, pady=(0, 8))
+
+        r1 = tk.Frame(grp)
+        r1.pack(fill=tk.X, pady=3)
+        tk.Label(r1, text="Tài khoản (MST):", width=18, anchor="w", font=("Segoe UI", 9, "bold")).pack(side=tk.LEFT)
+        tk.Entry(r1, textvariable=self.var_hddt_user, width=22, font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=(0, 14))
+        tk.Label(r1, text="Mật khẩu:", width=10, anchor="w", font=("Segoe UI", 9, "bold")).pack(side=tk.LEFT)
+        tk.Entry(r1, textvariable=self.var_hddt_pass, show="*", width=22, font=("Segoe UI", 9)).pack(side=tk.LEFT)
+
+        r2 = tk.Frame(grp)
+        r2.pack(fill=tk.X, pady=3)
+        tk.Label(r2, text="Từ ngày (DD/MM/YYYY):", width=18, anchor="w", font=("Segoe UI", 9, "bold")).pack(side=tk.LEFT)
+        tk.Entry(r2, textvariable=self.var_hddt_from, width=14, font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=(0, 14))
+        tk.Label(r2, text="Đến ngày:", width=10, anchor="w", font=("Segoe UI", 9, "bold")).pack(side=tk.LEFT)
+        tk.Entry(r2, textvariable=self.var_hddt_to, width=14, font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=(0, 14))
+
+        tk.Radiobutton(r2, text="Mua vào", variable=self.var_hddt_dir, value="purchase").pack(side=tk.LEFT, padx=4)
+        tk.Radiobutton(r2, text="Bán ra", variable=self.var_hddt_dir, value="sold").pack(side=tk.LEFT, padx=4)
+        tk.Checkbutton(r2, text="Bao gồm HĐĐT Máy tính tiền (MTT)", variable=self.var_hddt_sco).pack(side=tk.LEFT, padx=8)
+
+        r3 = tk.Frame(grp)
+        r3.pack(fill=tk.X, pady=3)
+        tk.Label(r3, text="File Excel lưu kết quả:", width=18, anchor="w", font=("Segoe UI", 9, "bold")).pack(side=tk.LEFT)
+        tk.Entry(r3, textvariable=self.var_hddt_out, font=("Segoe UI", 9)).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
+
+        def _browse_hddt_out():
+            fn = filedialog.asksaveasfilename(defaultextension=".xlsx", filetypes=[("Excel Files", "*.xlsx")])
+            if fn:
+                self.var_hddt_out.set(os.path.normpath(fn))
+
+        tk.Button(r3, text="Chọn file...", command=_browse_hddt_out, width=12, bg="#E1EBF5").pack(side=tk.LEFT)
+
+        btn_row = tk.Frame(parent)
+        btn_row.pack(fill=tk.X, pady=(0, 6))
+        self.btn_hddt_run = tk.Button(
+            btn_row,
+            text="⬇️ ĐĂNG NHẬP & TẢI HÓA ĐƠN ĐIỆN TỬ (OCR TỰ ĐỘNG)",
+            font=("Segoe UI", 10, "bold"),
+            bg="#1F4E79",
+            fg="white",
+            padx=14,
+            pady=6,
+            command=self._start_hddt_download,
+        )
+        self.btn_hddt_run.pack(side=tk.LEFT)
+
+        log_grp = tk.LabelFrame(parent, text="  Nhật ký tải HĐĐT & Giải CAPTCHA  ", font=("Segoe UI", 9, "bold"), padx=8, pady=6)
+        log_grp.pack(fill=tk.BOTH, expand=True)
+        self.txt_hddt_log = tk.Text(log_grp, height=16, font=("Consolas", 9), state=tk.DISABLED)
+        self.txt_hddt_log.pack(fill=tk.BOTH, expand=True)
+
+    def _append_hddt_log(self, msg: str):
+        def _do():
+            self.txt_hddt_log.config(state=tk.NORMAL)
+            self.txt_hddt_log.insert(tk.END, msg + "\n")
+            self.txt_hddt_log.see(tk.END)
+            self.txt_hddt_log.config(state=tk.DISABLED)
+
+        self.root.after(0, _do)
+
+    def _start_hddt_download(self):
+        import datetime as _dt
+
+        user = self.var_hddt_user.get().strip()
+        pwd = self.var_hddt_pass.get()
+        if not user or not pwd:
+            messagebox.showwarning("Thiếu thông tin", "Vui lòng nhập Tên đăng nhập (MST) và Mật khẩu Cổng HĐĐT.")
+            return
+        try:
+            d1 = _dt.datetime.strptime(self.var_hddt_from.get().strip(), "%d/%m/%Y").date()
+            d2 = _dt.datetime.strptime(self.var_hddt_to.get().strip(), "%d/%m/%Y").date()
+        except ValueError:
+            messagebox.showerror("Sai định dạng ngày", "Vui lòng nhập ngày theo định dạng DD/MM/YYYY.")
+            return
+
+        direction = self.var_hddt_dir.get()
+        include_sco = bool(self.var_hddt_sco.get())
+        out_path = self.var_hddt_out.get().strip() or "HDDT_TaiVe.xlsx"
+
+        self.btn_hddt_run.config(state=tk.DISABLED)
+        self._append_hddt_log(f"=== Bắt đầu tải HĐĐT ({direction}) từ {d1:%d/%m/%Y} đến {d2:%d/%m/%Y} ===")
+        threading.Thread(
+            target=self._run_hddt_download_worker,
+            args=(user, pwd, direction, d1, d2, include_sco, out_path),
+            daemon=True,
+        ).start()
+
+    def _run_hddt_download_worker(self, user, pwd, direction, d1, d2, include_sco, out_path):
+        from hddt_downloader import HddtDownloader
+
+        dl = HddtDownloader()
+        try:
+            dl.login(user, pwd, on_log=self._append_hddt_log)
+            rows = dl.download_invoices(direction, d1, d2, include_sco=include_sco, on_log=self._append_hddt_log)
+            dl.export_to_excel(rows, out_path)
+            self._append_hddt_log(f"[+] Đã xuất {len(rows)} hóa đơn ra file: {out_path}")
+            self.root.after(
+                0,
+                lambda: messagebox.showinfo(
+                    "Tải HĐĐT hoàn tất",
+                    f"Đã tải {len(rows):,} hóa đơn và lưu tại:\n{out_path}",
+                ),
+            )
+        except Exception as e:
+            err_msg = str(e)
+            self._append_hddt_log(f"[LỖI] {err_msg}")
+            self.root.after(0, lambda m=err_msg: messagebox.showerror("Lỗi tải HĐĐT", m))
+        finally:
+            try:
+                dl.ocr_client.close()
+            except Exception:
+                pass
+            self.root.after(0, lambda: self.btn_hddt_run.config(state=tk.NORMAL))
 
 
 def main():

@@ -596,3 +596,185 @@ class MstLookupEngine:
             os.makedirs(out_dir, exist_ok=True)
         wb.save(output_path)
         return output_path
+
+    @staticmethod
+    def filter_main_msts(mst_list: List[str]) -> Tuple[List[str], List[str]]:
+        """
+        Tách riêng MST doanh nghiệp/đối tác chính (10 số hoặc 10-3 số)
+        khỏi danh sách mã 12 số (CCCD/cá nhân) hoặc mã không hợp lệ để chạy
+        biểu TRANG_THAI_MST_CHINH độc lập, không bị nghẽn bởi luồng CCCD.
+        """
+        main_msts: List[str] = []
+        skipped_cccd_or_other: List[str] = []
+        seen = set()
+        for raw in mst_list:
+            raw_clean = re.sub(r"[\s\u00a0]", "", str(raw or ""))
+            if re.fullmatch(r"\d{12}", raw_clean):
+                if raw_clean not in seen:
+                    seen.add(raw_clean)
+                    skipped_cccd_or_other.append(raw_clean)
+                continue
+            norm = normalize_mst_code(raw)
+            if not norm:
+                if raw_clean and raw_clean not in seen:
+                    seen.add(raw_clean)
+                    skipped_cccd_or_other.append(raw_clean)
+                continue
+            if norm in seen:
+                continue
+            seen.add(norm)
+            digits = norm.replace("-", "")
+            if len(digits) in (10, 13):
+                main_msts.append(norm)
+            else:
+                skipped_cccd_or_other.append(norm)
+        return main_msts, skipped_cccd_or_other
+
+    @classmethod
+    def lookup_main_mst_status_batch(
+        cls,
+        mst_list: List[str],
+        max_workers: int = 8,
+        use_cache: bool = True,
+        progress_callback=None,
+    ) -> Tuple[List[Dict[str, Any]], List[str]]:
+        """
+        Luồng tra cứu TRANG_THAI_MST_CHINH độc lập:
+        Chỉ tra cứu MST doanh nghiệp/chi nhánh (10/13 số), bỏ qua mã CCCD 12 số.
+        Trả về (danh_sach_ket_qua, danh_sach_ma_cccd_bo_qua).
+        """
+        main_msts, skipped = cls.filter_main_msts(mst_list)
+        if not main_msts:
+            return [], skipped
+        results = cls.lookup_batch(
+            main_msts,
+            max_workers=max_workers,
+            use_cache=use_cache,
+            progress_callback=progress_callback,
+        )
+        return results, skipped
+
+    @staticmethod
+    def export_main_mst_status_excel(
+        results: List[Dict[str, Any]],
+        output_path: str,
+        skipped_cccd: Optional[List[str]] = None,
+    ) -> str:
+        """
+        Xuất biểu TRANG_THAI_MST_CHINH độc lập (theo kiến trúc TAX_HELPER v2.9.0):
+        - Sheet 'TRANG_THAI_MST_CHINH': Trạng thái hoạt động MST chính (MST, Tên NNT, Tình trạng, Phân loại rủi ro, Khuyến nghị, Nguồn).
+        - Sheet 'BoQua_CCCD' (nếu có): Ghi nhận các mã 12 số/CCCD đã được tách riêng để không làm nghẽn luồng chính.
+        """
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "TRANG_THAI_MST_CHINH"
+        ws.views.sheetView[0].showGridLines = True
+
+        font_title = Font(name="Times New Roman", size=13, bold=True, color="1B365D")
+        font_sub = Font(name="Times New Roman", size=10, italic=True)
+        font_header = Font(name="Times New Roman", size=11, bold=True, color="FFFFFF")
+        font_regular = Font(name="Times New Roman", size=11)
+        font_bold = Font(name="Times New Roman", size=11, bold=True)
+        font_ok = Font(name="Times New Roman", size=11, bold=True, color="006100")
+        font_warn = Font(name="Times New Roman", size=11, bold=True, color="9C6500")
+        font_alert = Font(name="Times New Roman", size=11, bold=True, color="9C0006")
+
+        fill_header = PatternFill(start_color="1F4E79", end_color="1F4E79", fill_type="solid")
+        fill_ok = PatternFill(start_color="C6EFCE", end_color="C6EFCE", fill_type="solid")
+        fill_warn = PatternFill(start_color="FFEB9C", end_color="FFEB9C", fill_type="solid")
+        fill_alert = PatternFill(start_color="FFC7CE", end_color="FFC7CE", fill_type="solid")
+        border_thin = Border(
+            left=Side(style="thin", color="D9D9D9"),
+            right=Side(style="thin", color="D9D9D9"),
+            top=Side(style="thin", color="D9D9D9"),
+            bottom=Side(style="thin", color="D9D9D9"),
+        )
+
+        ws.merge_cells("A1:H1")
+        ws["A1"] = "BIỂU TRẠNG THÁI MÃ SỐ THUẾ ĐỐI TÁC CHÍNH (TRANG_THAI_MST_CHINH)"
+        ws["A1"].font = font_title
+        ws["A1"].alignment = Alignment(horizontal="center", vertical="center")
+        ws.row_dimensions[1].height = 24
+
+        skipped_count = len(skipped_cccd or [])
+        ws.merge_cells("A2:H2")
+        ws["A2"] = (
+            f"Tổng MST chính đã kiểm tra: {len(results)} | "
+            f"Đã tách riêng không chờ CCCD/khác: {skipped_count} mã"
+        )
+        ws["A2"].font = font_sub
+        ws["A2"].alignment = Alignment(horizontal="center", vertical="center")
+
+        headers = [
+            "STT", "Mã số thuế", "Tên người nộp thuế", "Tình trạng hoạt động",
+            "Phân loại rủi ro", "Địa chỉ", "Khuyến nghị kiểm tra", "Nguồn tra cứu",
+        ]
+        ws.row_dimensions[4].height = 24
+        for col_idx, h in enumerate(headers, 1):
+            c = ws.cell(row=4, column=col_idx, value=h)
+            c.font = font_header
+            c.fill = fill_header
+            c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            c.border = border_thin
+
+        for i, item in enumerate(results, 1):
+            r_idx = 4 + i
+            vals = [
+                i,
+                item.get("mst", ""),
+                item.get("ten_cong_ty", ""),
+                item.get("tinh_trang", ""),
+                item.get("phan_loai_rui_ro", ""),
+                item.get("dia_chi", ""),
+                item.get("khuyen_nghi", ""),
+                item.get("nguon_du_lieu", ""),
+            ]
+            for col_idx, val in enumerate(vals, 1):
+                c = ws.cell(row=r_idx, column=col_idx, value=val)
+                c.font = font_regular
+                c.border = border_thin
+                if col_idx in (1, 2, 8):
+                    c.alignment = Alignment(horizontal="center", vertical="center")
+                else:
+                    c.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+
+            c_mst = ws.cell(r_idx, 2)
+            c_mst.font = font_bold
+            c_mst.number_format = "@"
+            risk_text = item.get("phan_loai_rui_ro", "")
+            c_risk = ws.cell(r_idx, 5)
+            if "RỦI RO CAO" in risk_text:
+                c_risk.font = font_alert
+                c_risk.fill = fill_alert
+            elif "CẦN RÀ SOÁT" in risk_text or "CHƯA XÁC MINH" in risk_text:
+                c_risk.font = font_warn
+                c_risk.fill = fill_warn
+            elif "An toàn" in risk_text:
+                c_risk.font = font_ok
+                c_risk.fill = fill_ok
+
+        ws.freeze_panes = "A5"
+        ws.auto_filter.ref = f"A4:H{max(4, 4 + len(results))}"
+        for col_idx, w in {1: 7, 2: 18, 3: 40, 4: 30, 5: 24, 6: 42, 7: 38, 8: 22}.items():
+            ws.column_dimensions[get_column_letter(col_idx)].width = w
+
+        if skipped_cccd:
+            ws_skip = wb.create_sheet("BoQua_CCCD")
+            ws_skip["A1"] = "STT"
+            ws_skip["B1"] = "Mã 12 số (CCCD) / Khác đã tách riêng"
+            ws_skip["A1"].font = font_header
+            ws_skip["B1"].font = font_header
+            ws_skip["A1"].fill = fill_header
+            ws_skip["B1"].fill = fill_header
+            for idx, code in enumerate(skipped_cccd, 1):
+                ws_skip.cell(idx + 1, 1, idx).alignment = Alignment(horizontal="center")
+                c_code = ws_skip.cell(idx + 1, 2, code)
+                c_code.number_format = "@"
+            ws_skip.column_dimensions["A"].width = 8
+            ws_skip.column_dimensions["B"].width = 36
+
+        out_dir = os.path.dirname(os.path.abspath(output_path))
+        if out_dir:
+            os.makedirs(out_dir, exist_ok=True)
+        wb.save(output_path)
+        return output_path

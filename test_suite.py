@@ -581,6 +581,145 @@ def test_taxpayer_status_directory_screening():
     print(">>> PASS: Rà soát rủi ro hóa đơn theo Danh bạ Trạng thái NNT & Xuất Excel hợp lệ XML 100%.\n")
 
 
+def test_ocr_worker_and_hddt_downloader():
+    print("=== 9. TEST OCR WORKER SUBPROCESS & HDDT DOWNLOADER (MOCK) ===")
+    import datetime
+    import tempfile
+    from unittest.mock import MagicMock
+    from ocr_worker import OcrWorkerClient, svg_to_pil_image
+    from hddt_downloader import HddtDownloader, split_date_ranges
+
+    # 1. Test SVG rasterizer + subprocess OCR Worker
+    svg = "<svg width='160' height='40' viewBox='0 0 160 40'><path d='M10 30 L20 10 L30 30' stroke='#000' fill='none' stroke-width='2'/></svg>"
+    img = svg_to_pil_image(svg)
+    assert img.size == (320, 80)
+
+    worker = OcrWorkerClient()
+    try:
+        res_text = worker.solve_captcha(svg)
+        assert isinstance(res_text, str)
+    finally:
+        worker.close()
+
+    # 2. Test split_date_ranges qua nhiều tháng
+    chunks = split_date_ranges(datetime.date(2025, 1, 15), datetime.date(2025, 3, 10))
+    assert chunks == [
+        (datetime.date(2025, 1, 15), datetime.date(2025, 1, 31)),
+        (datetime.date(2025, 2, 1), datetime.date(2025, 2, 28)),
+        (datetime.date(2025, 3, 1), datetime.date(2025, 3, 10)),
+    ]
+
+    # 3. Test HddtDownloader retry CAPTCHA + auto re-login 401 + export Excel
+    mock_ocr = MagicMock()
+    mock_ocr.solve_captcha.side_effect = ["AB", "ABC123", "XYZ789"]
+
+    mock_session = MagicMock()
+    mock_session.headers = {}
+
+    cap_resp = MagicMock(status_code=200)
+    cap_resp.json.return_value = {"key": "k1", "content": svg}
+    auth_resp = MagicMock(status_code=200)
+    auth_resp.json.return_value = {"token": "tok_dummy_1"}
+
+    inv_401 = MagicMock(status_code=401, text="Unauthorized")
+    inv_ok = MagicMock(status_code=200)
+    inv_ok.json.return_value = {
+        "datas": [
+            {
+                "khmshdon": "1",
+                "khhdon": "C25TAA",
+                "shdon": "0000101",
+                "tdlap": "2025-01-20T10:00:00",
+                "nbmst": "0100000001",
+                "nbten": "Cong ty Mau A",
+                "nmmst": "0100000002",
+                "nmten": "Cong ty Mau B",
+                "tgtcthue": 10_000_000,
+                "tgtthue": 800_000,
+                "tgtttbso": 10_800_000,
+                "tthai": 1,
+            }
+        ],
+        "state": None,
+    }
+    inv_empty = MagicMock(status_code=200)
+    inv_empty.json.return_value = {"datas": [], "state": None}
+
+    mock_session.get.return_value = cap_resp
+    mock_session.post.return_value = auth_resp
+    mock_session.request.side_effect = [inv_401, inv_ok, inv_empty]
+
+    dl = HddtDownloader(ocr_client=mock_ocr, session=mock_session)
+    token = dl.login("0100000002", "dummy_pass_only_for_test")
+    assert token == "tok_dummy_1"
+
+    rows = dl.download_invoices(
+        "purchase",
+        datetime.date(2025, 1, 1),
+        datetime.date(2025, 1, 31),
+        include_sco=True,
+    )
+    assert len(rows) == 1
+    assert rows[0]["nbmst"] == "0100000001"
+    assert rows[0]["tgtthue"] == 800_000.0
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        out_xlsx = os.path.join(tmpdir, "hddt_mock.xlsx")
+        dl.export_to_excel(rows, out_xlsx)
+        wb = openpyxl.load_workbook(out_xlsx, data_only=True)
+        assert "DanhSachHoaDon" in wb.sheetnames
+        assert wb["DanhSachHoaDon"].cell(4, 6).value == "0100000001"
+        wb.close()
+
+    print(">>> PASS: OCR Worker subprocess & HDDT Downloader (retry + 401 reauth + Excel) hoạt động hoàn hảo.\n")
+
+
+def test_independent_main_mst_status_flow():
+    print("=== 10. TEST LUỒNG TRANG_THAI_MST_CHINH ĐỘC LẬP (TÁCH RIÊNG CCCD) ===")
+    import tempfile
+    from mst_lookup import MstLookupEngine
+
+    mixed_codes = ["0100000001", "0100000001-001", "001090000001", "0100000002", "036195000123"]
+    main_msts, skipped = MstLookupEngine.filter_main_msts(mixed_codes)
+    assert main_msts == ["0100000001", "0100000001-001", "0100000002"]
+    assert skipped == ["001090000001", "036195000123"]
+
+    mock_results = [
+        {
+            "mst": "0100000001",
+            "ten_cong_ty": "Cong ty Gia Lap Mot",
+            "tinh_trang": "NNT đang hoạt động",
+            "phan_loai_rui_ro": "An toàn (Đang hoạt động)",
+            "dia_chi": "Ha Noi",
+            "khuyen_nghi": "Hợp lệ",
+            "nguon_du_lieu": "Mock GDT",
+        },
+        {
+            "mst": "0100000002",
+            "ten_cong_ty": "Cong ty Gia Lap Hai",
+            "tinh_trang": "NNT không hoạt động tại địa chỉ đã đăng ký",
+            "phan_loai_rui_ro": "RỦI RO CAO - Bỏ địa chỉ kinh doanh",
+            "dia_chi": "TP HCM",
+            "khuyen_nghi": "Kiểm tra hóa đơn gốc",
+            "nguon_du_lieu": "Mock GDT",
+        },
+    ]
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        out_xlsx = os.path.join(tmpdir, "trang_thai_mst_chinh.xlsx")
+        MstLookupEngine.export_main_mst_status_excel(mock_results, out_xlsx, skipped_cccd=skipped)
+        wb = openpyxl.load_workbook(out_xlsx, data_only=True)
+        assert "TRANG_THAI_MST_CHINH" in wb.sheetnames
+        assert "BoQua_CCCD" in wb.sheetnames
+        ws = wb["TRANG_THAI_MST_CHINH"]
+        assert ws.cell(5, 2).value == "0100000001"
+        assert ws.cell(6, 2).value == "0100000002"
+        assert wb["BoQua_CCCD"].cell(2, 2).value == "001090000001"
+        wb.close()
+
+    print(">>> PASS: Luồng TRANG_THAI_MST_CHINH độc lập tách riêng CCCD & xuất Excel chuẩn xác 100%.\n")
+
+
 if __name__ == '__main__':
     test_excel_normalizer_multi_files_and_folders()
     test_xml_parser_single_and_folder()
@@ -590,6 +729,8 @@ if __name__ == '__main__':
     test_output_rate_check_and_adj_37_38()
     test_vat_rate_auditor_and_export()
     test_taxpayer_status_directory_screening()
+    test_ocr_worker_and_hddt_downloader()
+    test_independent_main_mst_status_flow()
     print("=================================================================")
-    print(" TẤT CẢ 8 TEST CASES ĐỀU PASS 100%! HỆ THỐNG SẴN SÀNG SẢN XUẤT. ")
+    print(" TẤT CẢ 10 TEST CASES ĐỀU PASS 100%! HỆ THỐNG SẴN SÀNG SẢN XUẤT. ")
     print("=================================================================")
