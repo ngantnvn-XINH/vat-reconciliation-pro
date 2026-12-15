@@ -13,6 +13,20 @@ import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 
+MIN_SELECTABLE_YEAR = 2010
+
+
+def get_selectable_years(
+    start_year: int = MIN_SELECTABLE_YEAR,
+    end_year: Optional[int] = None,
+) -> List[int]:
+    """Trả về danh sách các năm hợp lệ từ 2010 đến năm hiện tại."""
+    max_y = end_year if end_year is not None else datetime.date.today().year
+    if max_y < start_year:
+        max_y = start_year
+    return list(range(start_year, max_y + 1))
+
+
 def _last_day_of_month(year: int, month: int) -> datetime.date:
     return datetime.date(year, month, calendar.monthrange(year, month)[1])
 
@@ -193,6 +207,42 @@ class PeriodFilter:
         )
 
     @classmethod
+    def for_month_range(
+        cls,
+        start_year: int,
+        start_month: int,
+        end_year: int,
+        end_month: int,
+        use_declared_period_for_internal: bool = False,
+    ) -> "PeriodFilter":
+        if not (1 <= start_month <= 12) or not (1 <= end_month <= 12):
+            raise ValueError("Tháng phải nằm trong khoảng từ 01 đến 12.")
+        if (start_year, start_month) > (end_year, end_month):
+            raise ValueError(
+                f"Kỳ bắt đầu ({start_month:02d}/{start_year}) không được lớn hơn kỳ kết thúc ({end_month:02d}/{end_year})."
+            )
+        if (start_year, start_month) == (end_year, end_month):
+            return cls.for_month(start_year, start_month, use_declared_period_for_internal=use_declared_period_for_internal)
+
+        start = datetime.date(start_year, start_month, 1)
+        end = _last_day_of_month(end_year, end_month)
+        keys: List[str] = []
+        y, m = start_year, start_month
+        while (y, m) <= (end_year, end_month):
+            keys.append(f"{m:02d}/{y}")
+            m += 1
+            if m > 12:
+                m = 1
+                y += 1
+        return cls(
+            mode="month_range",
+            ranges=[(start, end)],
+            period_keys=keys,
+            label=f"Từ Tháng {start_month:02d}/{start_year} đến Tháng {end_month:02d}/{end_year} ({start:%d/%m/%Y} - {end:%d/%m/%Y})",
+            use_declared_period_for_internal=use_declared_period_for_internal,
+        )
+
+    @classmethod
     def for_quarter(
         cls, year: int, quarter: int, use_declared_period_for_internal: bool = False
     ) -> "PeriodFilter":
@@ -212,6 +262,44 @@ class PeriodFilter:
         )
 
     @classmethod
+    def for_quarter_range(
+        cls,
+        start_year: int,
+        start_quarter: int,
+        end_year: int,
+        end_quarter: int,
+        use_declared_period_for_internal: bool = False,
+    ) -> "PeriodFilter":
+        if start_quarter not in (1, 2, 3, 4) or end_quarter not in (1, 2, 3, 4):
+            raise ValueError("Quý phải nằm trong khoảng Q1 đến Q4.")
+        if (start_year, start_quarter) > (end_year, end_quarter):
+            raise ValueError(
+                f"Kỳ bắt đầu (Q{start_quarter}/{start_year}) không được lớn hơn kỳ kết thúc (Q{end_quarter}/{end_year})."
+            )
+        if (start_year, start_quarter) == (end_year, end_quarter):
+            return cls.for_quarter(start_year, start_quarter, use_declared_period_for_internal=use_declared_period_for_internal)
+
+        sm = (start_quarter - 1) * 3 + 1
+        em = (end_quarter - 1) * 3 + 3
+        start = datetime.date(start_year, sm, 1)
+        end = _last_day_of_month(end_year, em)
+        keys: List[str] = []
+        y, q = start_year, start_quarter
+        while (y, q) <= (end_year, end_quarter):
+            keys.append(f"Q{q}/{y}")
+            q += 1
+            if q > 4:
+                q = 1
+                y += 1
+        return cls(
+            mode="quarter_range",
+            ranges=[(start, end)],
+            period_keys=keys,
+            label=f"Từ Quý {start_quarter}/{start_year} đến Quý {end_quarter}/{end_year} ({start:%d/%m/%Y} - {end:%d/%m/%Y})",
+            use_declared_period_for_internal=use_declared_period_for_internal,
+        )
+
+    @classmethod
     def for_year(
         cls, year: int, use_declared_period_for_internal: bool = False
     ) -> "PeriodFilter":
@@ -222,6 +310,29 @@ class PeriodFilter:
             ranges=[(start, end)],
             period_keys=[str(year)],
             label=f"Năm {year} ({start:%d/%m/%Y} - {end:%d/%m/%Y})",
+            use_declared_period_for_internal=use_declared_period_for_internal,
+        )
+
+    @classmethod
+    def for_year_range(
+        cls,
+        start_year: int,
+        end_year: int,
+        use_declared_period_for_internal: bool = False,
+    ) -> "PeriodFilter":
+        if start_year > end_year:
+            raise ValueError(f"Năm bắt đầu ({start_year}) không được lớn hơn năm kết thúc ({end_year}).")
+        if start_year == end_year:
+            return cls.for_year(start_year, use_declared_period_for_internal=use_declared_period_for_internal)
+
+        start = datetime.date(start_year, 1, 1)
+        end = datetime.date(end_year, 12, 31)
+        keys = [str(y) for y in range(start_year, end_year + 1)]
+        return cls(
+            mode="year_range",
+            ranges=[(start, end)],
+            period_keys=keys,
+            label=f"Từ Năm {start_year} đến Năm {end_year} ({start:%d/%m/%Y} - {end:%d/%m/%Y})",
             use_declared_period_for_internal=use_declared_period_for_internal,
         )
 
@@ -335,6 +446,21 @@ class PeriodFilter:
             if p1 and p2:
                 if p1["start"] > p2["end"]:
                     raise ValueError(f"Kỳ bắt đầu ({p1['key']}) lớn hơn kỳ kết thúc ({p2['key']}).")
+                if p1["kind"] == "month" and p2["kind"] == "month":
+                    return cls.for_month_range(
+                        p1["year"], p1["num"], p2["year"], p2["num"],
+                        use_declared_period_for_internal=use_declared_period_for_internal,
+                    )
+                if p1["kind"] == "quarter" and p2["kind"] == "quarter":
+                    return cls.for_quarter_range(
+                        p1["year"], p1["num"], p2["year"], p2["num"],
+                        use_declared_period_for_internal=use_declared_period_for_internal,
+                    )
+                if p1["kind"] == "year" and p2["kind"] == "year":
+                    return cls.for_year_range(
+                        p1["year"], p2["year"],
+                        use_declared_period_for_internal=use_declared_period_for_internal,
+                    )
                 return cls(
                     mode="date_range",
                     ranges=[(p1["start"], p2["end"])],
@@ -442,7 +568,7 @@ class PeriodFilter:
             )
             if has_m:
                 return "month"
-        if self.mode == "quarter":
+        if self.mode in ("quarter", "quarter_range"):
             return "quarter"
         if any(str(k).upper().startswith("Q") for k in self.period_keys):
             return "quarter"

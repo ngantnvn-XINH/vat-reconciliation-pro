@@ -26,15 +26,17 @@ from period_filter import (
     filter_invoices_by_period,
     analyze_period_coverage,
     build_per_period_reconciliation,
+    get_selectable_years,
+    MIN_SELECTABLE_YEAR,
 )
 
 
 PERIOD_MODE_ALL = "Toàn bộ dữ liệu (Không lọc kỳ)"
 PERIOD_MODE_MATCH_XML = "Tự động khớp đúng các kỳ có trên Tờ khai XML"
-PERIOD_MODE_MONTH = "Theo Tháng (MM/YYYY)"
-PERIOD_MODE_QUARTER = "Theo Quý (Q1..Q4/YYYY)"
-PERIOD_MODE_YEAR = "Theo Năm (YYYY)"
-PERIOD_MODE_DATE_RANGE = "Khoảng thời gian (Từ ngày - Đến ngày)"
+PERIOD_MODE_MONTH = "Theo Tháng (Từ tháng/năm → Đến tháng/năm)"
+PERIOD_MODE_QUARTER = "Theo Quý (Từ quý/năm → Đến quý/năm)"
+PERIOD_MODE_YEAR = "Theo Năm (Từ năm → Đến năm)"
+PERIOD_MODE_DATE_RANGE = "Khoảng ngày (Từ ngày → Đến ngày)"
 PERIOD_MODE_LIST = "Chọn kỳ cụ thể (1 hoặc nhiều kỳ)"
 
 PERIOD_MODES = [
@@ -65,15 +67,19 @@ class VatReconcilerApp:
         self.var_out_file = tk.StringVar(value=os.path.abspath("BaoCao_DoiChieu_ThueGTGT.xlsx"))
         self.last_output_path = None
 
-        # Biến Chọn kỳ đối chiếu (Đúng kỳ - Đúng trọng tâm)
+        # Biến Chọn kỳ đối chiếu (Từ kỳ -> Đến kỳ, phạm vi 2010 đến năm hiện tại)
         import datetime as _dt
         _now = _dt.date.today()
+        _cur_q = f"Q{(_now.month - 1) // 3 + 1}"
         self.var_period_mode = tk.StringVar(value=PERIOD_MODE_ALL)
-        self.var_period_month = tk.StringVar(value=f"{_now.month:02d}")
-        self.var_period_quarter = tk.StringVar(value=f"Q{(_now.month - 1) // 3 + 1}")
-        self.var_period_year = tk.StringVar(value=str(_now.year))
+        self.var_period_from_month = tk.StringVar(value="01")
+        self.var_period_from_year = tk.StringVar(value=str(_now.year))
+        self.var_period_to_month = tk.StringVar(value=f"{_now.month:02d}")
+        self.var_period_to_year = tk.StringVar(value=str(_now.year))
+        self.var_period_from_quarter = tk.StringVar(value="Q1")
+        self.var_period_to_quarter = tk.StringVar(value=_cur_q)
         self.var_period_from_date = tk.StringVar(value=f"01/01/{_now.year}")
-        self.var_period_to_date = tk.StringVar(value=f"31/12/{_now.year}")
+        self.var_period_to_date = tk.StringVar(value=_now.strftime("%d/%m/%Y"))
         self.var_period_list = tk.StringVar(value="")
         self.var_use_declared_period = tk.BooleanVar(value=False)
         self.scanned_period_coverage = None
@@ -223,10 +229,10 @@ class VatReconcilerApp:
         btn_out = tk.Button(grp_input, text="Đổi vị trí lưu...", command=browse_out, width=15, bg="#E1EBF5", font=("Segoe UI", 8))
         btn_out.grid(row=6, column=2, padx=2, pady=(8, 3))
 
-        # 1B. Khung Chọn kỳ đối chiếu (So sánh đúng kỳ - Đúng trọng tâm)
+        # 1B. Khung Chọn kỳ đối chiếu (Từ kỳ -> Đến kỳ, năm 2010 -> năm hiện tại)
         grp_period = tk.LabelFrame(
             main_frame,
-            text="  1B. Chọn kỳ đối chiếu (So sánh đúng kỳ - Đúng trọng tâm, tránh lệch chéo kỳ)  ",
+            text=f"  1B. Chọn phạm vi kỳ đối chiếu (Từ kỳ → Đến kỳ | Năm {MIN_SELECTABLE_YEAR} → hiện tại, tránh lệch chéo kỳ)  ",
             font=("Segoe UI", 9, "bold"),
             fg="#1F4E79",
             padx=10,
@@ -237,43 +243,20 @@ class VatReconcilerApp:
         p_row1 = tk.Frame(grp_period)
         p_row1.pack(fill=tk.X, pady=(0, 4))
 
-        tk.Label(p_row1, text="Phạm vi kỳ so sánh:", width=18, anchor="w", font=("Segoe UI", 9, "bold")).pack(side=tk.LEFT)
+        tk.Label(p_row1, text="Phạm vi kỳ so sánh:", width=17, anchor="w", font=("Segoe UI", 9, "bold")).pack(side=tk.LEFT)
         self.cmb_period_mode = ttk.Combobox(
             p_row1,
             textvariable=self.var_period_mode,
             values=PERIOD_MODES,
             state="readonly",
-            width=38,
+            width=40,
             font=("Segoe UI", 9),
         )
-        self.cmb_period_mode.pack(side=tk.LEFT, padx=(0, 8))
+        self.cmb_period_mode.pack(side=tk.LEFT, padx=(0, 10))
         self.cmb_period_mode.bind("<<ComboboxSelected>>", lambda _e: self._refresh_period_controls())
 
         self.period_detail_frame = tk.Frame(p_row1)
         self.period_detail_frame.pack(side=tk.LEFT, fill=tk.X, expand=True)
-
-        self.btn_scan_periods = tk.Button(
-            p_row1,
-            text="🔎 Quét kỳ từ dữ liệu",
-            command=self.start_scan_periods,
-            bg="#FFF2CC",
-            fg="#7F6000",
-            font=("Segoe UI", 8, "bold"),
-            padx=8,
-        )
-        self.btn_scan_periods.pack(side=tk.RIGHT, padx=(4, 0))
-
-        self.btn_pick_common = tk.Button(
-            p_row1,
-            text="⚡ Chọn kỳ chung",
-            command=self.apply_common_periods,
-            bg="#E2EFDA",
-            fg="#385623",
-            font=("Segoe UI", 8, "bold"),
-            padx=8,
-            state=tk.DISABLED,
-        )
-        self.btn_pick_common.pack(side=tk.RIGHT, padx=(4, 0))
 
         p_row2 = tk.Frame(grp_period)
         p_row2.pack(fill=tk.X)
@@ -285,14 +268,37 @@ class VatReconcilerApp:
             font=("Segoe UI", 8),
         ).pack(side=tk.LEFT)
 
+        self.btn_scan_periods = tk.Button(
+            p_row2,
+            text="🔎 Quét kỳ từ dữ liệu",
+            command=self.start_scan_periods,
+            bg="#FFF2CC",
+            fg="#7F6000",
+            font=("Segoe UI", 8, "bold"),
+            padx=8,
+        )
+        self.btn_scan_periods.pack(side=tk.RIGHT, padx=(4, 0))
+
+        self.btn_pick_common = tk.Button(
+            p_row2,
+            text="⚡ Chọn kỳ chung",
+            command=self.apply_common_periods,
+            bg="#E2EFDA",
+            fg="#385623",
+            font=("Segoe UI", 8, "bold"),
+            padx=8,
+            state=tk.DISABLED,
+        )
+        self.btn_pick_common.pack(side=tk.RIGHT, padx=(4, 0))
+
         self.lbl_period_scan_status = tk.Label(
             p_row2,
-            text="Mẹo: Bấm 'Quét kỳ từ dữ liệu' để xem ngay các kỳ có trong TCT / Nội bộ / XML và tránh so sánh lệch kỳ.",
+            text="Mẹo: Chọn 'Từ kỳ → Đến kỳ' hoặc bấm 'Quét kỳ từ dữ liệu' để tự khớp đúng kỳ giữa TCT / Nội bộ / XML.",
             font=("Segoe UI", 8, "italic"),
             fg="#595959",
             anchor="e",
         )
-        self.lbl_period_scan_status.pack(side=tk.RIGHT, padx=(8, 0))
+        self.lbl_period_scan_status.pack(side=tk.RIGHT, padx=(8, 4))
 
         self._refresh_period_controls()
         
@@ -700,7 +706,7 @@ class VatReconcilerApp:
             w.destroy()
 
         mode = self.var_period_mode.get()
-        years_vals = [str(y) for y in range(2018, 2029)]
+        years_vals = [str(y) for y in get_selectable_years(MIN_SELECTABLE_YEAR)]
         if self.scanned_period_coverage and self.scanned_period_coverage.get("all_years"):
             merged_y = sorted(set(years_vals) | set(self.scanned_period_coverage["all_years"]))
             years_vals = merged_y
@@ -720,50 +726,95 @@ class VatReconcilerApp:
                 fg="#1F4E79",
             ).pack(side=tk.LEFT)
         elif mode == PERIOD_MODE_MONTH:
-            tk.Label(self.period_detail_frame, text="Tháng:", font=("Segoe UI", 9)).pack(side=tk.LEFT)
+            tk.Label(self.period_detail_frame, text="Từ:", font=("Segoe UI", 9, "bold")).pack(side=tk.LEFT)
             ttk.Combobox(
                 self.period_detail_frame,
-                textvariable=self.var_period_month,
+                textvariable=self.var_period_from_month,
                 values=[f"{m:02d}" for m in range(1, 13)],
                 state="readonly",
-                width=4,
-            ).pack(side=tk.LEFT, padx=(3, 8))
-            tk.Label(self.period_detail_frame, text="Năm:", font=("Segoe UI", 9)).pack(side=tk.LEFT)
+                width=3,
+            ).pack(side=tk.LEFT, padx=(3, 1))
+            tk.Label(self.period_detail_frame, text="/", font=("Segoe UI", 9)).pack(side=tk.LEFT)
             ttk.Combobox(
                 self.period_detail_frame,
-                textvariable=self.var_period_year,
+                textvariable=self.var_period_from_year,
                 values=years_vals,
-                width=6,
-            ).pack(side=tk.LEFT, padx=(3, 0))
-        elif mode == PERIOD_MODE_QUARTER:
-            tk.Label(self.period_detail_frame, text="Quý:", font=("Segoe UI", 9)).pack(side=tk.LEFT)
+                state="readonly",
+                width=5,
+            ).pack(side=tk.LEFT, padx=(1, 10))
+
+            tk.Label(self.period_detail_frame, text="→ Đến:", font=("Segoe UI", 9, "bold")).pack(side=tk.LEFT)
             ttk.Combobox(
                 self.period_detail_frame,
-                textvariable=self.var_period_quarter,
+                textvariable=self.var_period_to_month,
+                values=[f"{m:02d}" for m in range(1, 13)],
+                state="readonly",
+                width=3,
+            ).pack(side=tk.LEFT, padx=(3, 1))
+            tk.Label(self.period_detail_frame, text="/", font=("Segoe UI", 9)).pack(side=tk.LEFT)
+            ttk.Combobox(
+                self.period_detail_frame,
+                textvariable=self.var_period_to_year,
+                values=years_vals,
+                state="readonly",
+                width=5,
+            ).pack(side=tk.LEFT, padx=(1, 0))
+        elif mode == PERIOD_MODE_QUARTER:
+            tk.Label(self.period_detail_frame, text="Từ:", font=("Segoe UI", 9, "bold")).pack(side=tk.LEFT)
+            ttk.Combobox(
+                self.period_detail_frame,
+                textvariable=self.var_period_from_quarter,
                 values=["Q1", "Q2", "Q3", "Q4"],
                 state="readonly",
-                width=4,
-            ).pack(side=tk.LEFT, padx=(3, 8))
-            tk.Label(self.period_detail_frame, text="Năm:", font=("Segoe UI", 9)).pack(side=tk.LEFT)
+                width=3,
+            ).pack(side=tk.LEFT, padx=(3, 1))
+            tk.Label(self.period_detail_frame, text="/", font=("Segoe UI", 9)).pack(side=tk.LEFT)
             ttk.Combobox(
                 self.period_detail_frame,
-                textvariable=self.var_period_year,
+                textvariable=self.var_period_from_year,
                 values=years_vals,
-                width=6,
-            ).pack(side=tk.LEFT, padx=(3, 0))
+                state="readonly",
+                width=5,
+            ).pack(side=tk.LEFT, padx=(1, 10))
+
+            tk.Label(self.period_detail_frame, text="→ Đến:", font=("Segoe UI", 9, "bold")).pack(side=tk.LEFT)
+            ttk.Combobox(
+                self.period_detail_frame,
+                textvariable=self.var_period_to_quarter,
+                values=["Q1", "Q2", "Q3", "Q4"],
+                state="readonly",
+                width=3,
+            ).pack(side=tk.LEFT, padx=(3, 1))
+            tk.Label(self.period_detail_frame, text="/", font=("Segoe UI", 9)).pack(side=tk.LEFT)
+            ttk.Combobox(
+                self.period_detail_frame,
+                textvariable=self.var_period_to_year,
+                values=years_vals,
+                state="readonly",
+                width=5,
+            ).pack(side=tk.LEFT, padx=(1, 0))
         elif mode == PERIOD_MODE_YEAR:
-            tk.Label(self.period_detail_frame, text="Năm:", font=("Segoe UI", 9)).pack(side=tk.LEFT)
+            tk.Label(self.period_detail_frame, text="Từ năm:", font=("Segoe UI", 9, "bold")).pack(side=tk.LEFT)
             ttk.Combobox(
                 self.period_detail_frame,
-                textvariable=self.var_period_year,
+                textvariable=self.var_period_from_year,
                 values=years_vals,
-                width=7,
-            ).pack(side=tk.LEFT, padx=(3, 0))
+                state="readonly",
+                width=6,
+            ).pack(side=tk.LEFT, padx=(4, 12))
+            tk.Label(self.period_detail_frame, text="→ Đến năm:", font=("Segoe UI", 9, "bold")).pack(side=tk.LEFT)
+            ttk.Combobox(
+                self.period_detail_frame,
+                textvariable=self.var_period_to_year,
+                values=years_vals,
+                state="readonly",
+                width=6,
+            ).pack(side=tk.LEFT, padx=(4, 0))
         elif mode == PERIOD_MODE_DATE_RANGE:
-            tk.Label(self.period_detail_frame, text="Từ ngày:", font=("Segoe UI", 9)).pack(side=tk.LEFT)
-            tk.Entry(self.period_detail_frame, textvariable=self.var_period_from_date, width=12, font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=(3, 8))
-            tk.Label(self.period_detail_frame, text="Đến ngày:", font=("Segoe UI", 9)).pack(side=tk.LEFT)
-            tk.Entry(self.period_detail_frame, textvariable=self.var_period_to_date, width=12, font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=(3, 0))
+            tk.Label(self.period_detail_frame, text="Từ ngày:", font=("Segoe UI", 9, "bold")).pack(side=tk.LEFT)
+            tk.Entry(self.period_detail_frame, textvariable=self.var_period_from_date, width=12, font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=(4, 10))
+            tk.Label(self.period_detail_frame, text="→ Đến ngày:", font=("Segoe UI", 9, "bold")).pack(side=tk.LEFT)
+            tk.Entry(self.period_detail_frame, textvariable=self.var_period_to_date, width=12, font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=(4, 0))
         elif mode == PERIOD_MODE_LIST:
             tk.Entry(
                 self.period_detail_frame,
@@ -787,17 +838,27 @@ class VatReconcilerApp:
         if mode == PERIOD_MODE_MATCH_XML:
             return PeriodFilter.for_match_xml(use_declared_period_for_internal=use_decl)
         if mode == PERIOD_MODE_MONTH:
-            m = int(self.var_period_month.get().strip())
-            y = int(self.var_period_year.get().strip())
-            return PeriodFilter.for_month(y, m, use_declared_period_for_internal=use_decl)
+            m1 = int(self.var_period_from_month.get().strip())
+            y1 = int(self.var_period_from_year.get().strip())
+            m2 = int(self.var_period_to_month.get().strip())
+            y2 = int(self.var_period_to_year.get().strip())
+            return PeriodFilter.for_month_range(
+                y1, m1, y2, m2, use_declared_period_for_internal=use_decl
+            )
         if mode == PERIOD_MODE_QUARTER:
-            q_txt = self.var_period_quarter.get().strip().upper().replace("Q", "")
-            q = int(q_txt)
-            y = int(self.var_period_year.get().strip())
-            return PeriodFilter.for_quarter(y, q, use_declared_period_for_internal=use_decl)
+            q1 = int(self.var_period_from_quarter.get().strip().upper().replace("Q", ""))
+            y1 = int(self.var_period_from_year.get().strip())
+            q2 = int(self.var_period_to_quarter.get().strip().upper().replace("Q", ""))
+            y2 = int(self.var_period_to_year.get().strip())
+            return PeriodFilter.for_quarter_range(
+                y1, q1, y2, q2, use_declared_period_for_internal=use_decl
+            )
         if mode == PERIOD_MODE_YEAR:
-            y = int(self.var_period_year.get().strip())
-            return PeriodFilter.for_year(y, use_declared_period_for_internal=use_decl)
+            y1 = int(self.var_period_from_year.get().strip())
+            y2 = int(self.var_period_to_year.get().strip())
+            return PeriodFilter.for_year_range(
+                y1, y2, use_declared_period_for_internal=use_decl
+            )
         if mode == PERIOD_MODE_DATE_RANGE:
             return PeriodFilter.for_date_range(
                 self.var_period_from_date.get().strip(),
@@ -807,7 +868,7 @@ class VatReconcilerApp:
         if mode == PERIOD_MODE_LIST:
             raw_spec = self.var_period_list.get().strip()
             if not raw_spec:
-                raise ValueError("Vui lòng nhập hoặc chọn ít nhất 1 kỳ (VD: Q1/2024, Q2/2024 hoặc 07/2024, 08/2024).")
+                raise ValueError("Vui lòng nhập hoặc chọn ít nhất 1 kỳ (VD: Q1/2022..Q4/2024 hoặc 07/2024, 08/2024).")
             return PeriodFilter.from_spec(period_spec=raw_spec, use_declared_period_for_internal=use_decl)
         return PeriodFilter.all_periods()
 

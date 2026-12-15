@@ -728,7 +728,41 @@ def test_period_selection_and_same_period_reconciliation():
         filter_invoices_by_period,
         analyze_period_coverage,
         build_per_period_reconciliation,
+        get_selectable_years,
     )
+    import datetime
+
+    # 0. Test danh sách năm 2010 -> năm hiện tại & phạm vi Từ kỳ -> Đến kỳ (Tháng / Quý / Năm)
+    years = get_selectable_years()
+    assert years[0] == 2010 and years[-1] == datetime.date.today().year
+
+    pf_mr = PeriodFilter.for_month_range(2023, 11, 2024, 2)
+    assert pf_mr.mode == "month_range"
+    assert pf_mr.period_keys == ["11/2023", "12/2023", "01/2024", "02/2024"]
+    assert pf_mr.contains_date(datetime.date(2023, 11, 1)) is True
+    assert pf_mr.contains_date(datetime.date(2024, 2, 29)) is True
+    assert pf_mr.contains_date(datetime.date(2024, 3, 1)) is False
+
+    pf_qr = PeriodFilter.for_quarter_range(2023, 4, 2024, 2)
+    assert pf_qr.mode == "quarter_range"
+    assert pf_qr.period_keys == ["Q4/2023", "Q1/2024", "Q2/2024"]
+    assert pf_qr.preferred_granularity() == "quarter"
+
+    pf_yr = PeriodFilter.for_year_range(2010, 2012)
+    assert pf_yr.mode == "year_range"
+    assert pf_yr.period_keys == ["2010", "2011", "2012"]
+    assert pf_yr.contains_date(datetime.date(2010, 1, 1)) is True
+    assert pf_yr.contains_date(datetime.date(2012, 12, 31)) is True
+    assert pf_yr.contains_date(datetime.date(2013, 1, 1)) is False
+
+    pf_spec_qr = PeriodFilter.from_spec("Q1/2022..Q2/2023")
+    assert pf_spec_qr.mode == "quarter_range" and len(pf_spec_qr.period_keys) == 6
+
+    try:
+        PeriodFilter.for_month_range(2024, 6, 2024, 3)
+        assert False, "Phải báo lỗi khi kỳ bắt đầu lớn hơn kỳ kết thúc"
+    except ValueError:
+        pass
 
     tmp_dir = tempfile.mkdtemp(prefix="vat_test_period_")
     try:
