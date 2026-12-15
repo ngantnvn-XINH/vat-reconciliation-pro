@@ -721,6 +721,144 @@ def test_independent_main_mst_status_flow():
     print(">>> PASS: Luồng TRANG_THAI_MST_CHINH độc lập tách riêng CCCD & xuất Excel chuẩn xác 100%.\n")
 
 
+def test_period_selection_and_same_period_reconciliation():
+    print("=== 11. TEST CHỌN KỲ ĐỐI CHIẾU ĐÚNG KỲ, CẢNH BÁO LỆCH KỲ & SHEET ĐỐI CHIẾU THEO KỲ ===")
+    from period_filter import (
+        PeriodFilter,
+        filter_invoices_by_period,
+        analyze_period_coverage,
+        build_per_period_reconciliation,
+    )
+
+    tmp_dir = tempfile.mkdtemp(prefix="vat_test_period_")
+    try:
+        # 1. Tạo dữ liệu hóa đơn 2 quý (Q1/2024 & Q2/2024) và 1 HĐ ngày 28/03/2024 nhưng Nội bộ khai vào Q2/2024
+        gdt_invoices = [
+            {"ky_hieu": "1C24TAA", "so_hd": "101", "ngay_hd": "2024-01-15", "mst": "0100000001", "ten_doi_tac": "CTY GIA LAP A", "doanh_so": 10_000_000.0, "tien_thue": 1_000_000.0, "thue_suat_float": 0.10},
+            {"ky_hieu": "1C24TAA", "so_hd": "102", "ngay_hd": "2024-04-20", "mst": "0100000002", "ten_doi_tac": "CTY GIA LAP B", "doanh_so": 20_000_000.0, "tien_thue": 2_000_000.0, "thue_suat_float": 0.10},
+            {"ky_hieu": "1C24TAA", "so_hd": "103", "ngay_hd": "2024-07-10", "mst": "0100000003", "ten_doi_tac": "CTY GIA LAP C", "doanh_so": 30_000_000.0, "tien_thue": 3_000_000.0, "thue_suat_float": 0.10},
+        ]
+        nb_invoices = [
+            {"ky_hieu": "1C24TAA", "so_hd": "101", "ngay_hd": "2024-01-15", "mst": "0100000001", "ten_doi_tac": "CTY GIA LAP A", "doanh_so": 10_000_000.0, "tien_thue": 1_000_000.0, "thue_suat_float": 0.10, "ky_ke_khai": "Q1/2024", "ky_ke_khai_explicit": True},
+            {"ky_hieu": "1C24TAA", "so_hd": "102", "ngay_hd": "2024-04-20", "mst": "0100000002", "ten_doi_tac": "CTY GIA LAP B", "doanh_so": 20_000_000.0, "tien_thue": 2_000_000.0, "thue_suat_float": 0.10, "ky_ke_khai": "Q2/2024", "ky_ke_khai_explicit": True},
+            # Hóa đơn ngày 28/03/2024 nhưng khai bổ sung vào Q2/2024 trên bảng kê nội bộ
+            {"ky_hieu": "1C24TAA", "so_hd": "104", "ngay_hd": "2024-03-28", "mst": "0100000004", "ten_doi_tac": "CTY GIA LAP D", "doanh_so": 5_000_000.0, "tien_thue": 500_000.0, "thue_suat_float": 0.10, "ky_ke_khai": "Q2/2024", "ky_ke_khai_explicit": True},
+        ]
+
+        # Tạo 2 file XML 01/GTGT (Q1/2024 và Q2/2024)
+        xml_q1 = """<?xml version="1.0" encoding="UTF-8"?>
+<HSoThueDTu><HSoKhaiThue>
+  <TTinChung><TTinTKhaiThue>
+    <TKhaiThue><maTKhai>842</maTKhai><tenTKhai>Tờ khai thuế GTGT (01/GTGT)</tenTKhai>
+      <KyKKhaiThue><kyKKhai>Q1/2024</kyKKhai></KyKKhaiThue><soLan>0</soLan><ngayLapTKhai>2024-04-25</ngayLapTKhai>
+    </TKhaiThue>
+    <NNT><mst>0100000099</mst><tenNNT>CONG TY GIA LAP TEST KY</tenNNT></NNT>
+  </TTinTKhaiThue></TTinChung>
+  <CTieuTKhaiChinh><ct23>10000000</ct23><ct24>1000000</ct24><ct25>1000000</ct25><ct34>0</ct34><ct35>0</ct35></CTieuTKhaiChinh>
+</HSoKhaiThue></HSoThueDTu>"""
+        xml_q2 = """<?xml version="1.0" encoding="UTF-8"?>
+<HSoThueDTu><HSoKhaiThue>
+  <TTinChung><TTinTKhaiThue>
+    <TKhaiThue><maTKhai>842</maTKhai><tenTKhai>Tờ khai thuế GTGT (01/GTGT)</tenTKhai>
+      <KyKKhaiThue><kyKKhai>Q2/2024</kyKKhai></KyKKhaiThue><soLan>0</soLan><ngayLapTKhai>2024-07-25</ngayLapTKhai>
+    </TKhaiThue>
+    <NNT><mst>0100000099</mst><tenNNT>CONG TY GIA LAP TEST KY</tenNNT></NNT>
+  </TTinTKhaiThue></TTinChung>
+  <CTieuTKhaiChinh><ct23>20000000</ct23><ct24>2000000</ct24><ct25>2000000</ct25><ct34>0</ct34><ct35>0</ct35></CTieuTKhaiChinh>
+</HSoKhaiThue></HSoThueDTu>"""
+
+        xml_dir = os.path.join(tmp_dir, "xmls")
+        os.makedirs(xml_dir, exist_ok=True)
+        with open(os.path.join(xml_dir, "01GTGT_Q1_2024.xml"), "w", encoding="utf-8") as f:
+            f.write(xml_q1)
+        with open(os.path.join(xml_dir, "01GTGT_Q2_2024.xml"), "w", encoding="utf-8") as f:
+            f.write(xml_q2)
+
+        # 2. Test quét độ phủ & phát hiện lệch kỳ (TCT có Q3/2024 mà NB/XML chỉ có Q1, Q2/2024)
+        all_xml = TaxXmlParser.parse_multiple_vat_returns(xml_dir)
+        cov = analyze_period_coverage(
+            in_gdt=gdt_invoices,
+            in_nb=nb_invoices,
+            xml_periods_detail=all_xml["periods_detail"],
+        )
+        assert cov["granularity"] == "quarter"
+        assert cov["common_periods"] == ["Q1/2024", "Q2/2024"]
+        assert len(cov["mismatch_warnings"]) >= 1, "Phải cảnh báo khi TCT có thêm Q3/2024 không có trên Nội bộ"
+
+        # 3. Test chọn đúng 1 kỳ Q2/2024 (lọc theo Ngày HĐ) -> khớp 100% giữa TCT, Nội bộ và XML Q2/2024
+        pf_q2 = PeriodFilter.from_spec("Q2/2024")
+        gdt_q2, st_g = filter_invoices_by_period(gdt_invoices, pf_q2, is_internal=False)
+        nb_q2, st_n = filter_invoices_by_period(nb_invoices, pf_q2, is_internal=True)
+        xml_q2_parsed = TaxXmlParser.parse_multiple_vat_returns(xml_dir, period_filter=pf_q2)
+        assert len(gdt_q2) == 1 and gdt_q2[0]["so_hd"] == "102"
+        assert st_g["excluded"] == 2
+        assert len(nb_q2) == 1 and nb_q2[0]["so_hd"] == "102"
+        assert xml_q2_parsed is not None and xml_q2_parsed["period_key"] == "Q2/2024"
+        assert xml_q2_parsed["ct24"] == 2_000_000.0
+
+        rec_q2 = VatReconciler.match_invoices(gdt_q2, nb_q2, match_type="Đầu vào")
+        assert rec_q2["summary"]["matched_count"] == 1
+        assert rec_q2["summary"]["only_in_gdt_count"] == 0
+        assert rec_q2["summary"]["only_in_internal_count"] == 0
+        ret_q2 = VatReconciler.reconcile_with_vat_return(nb_q2, [], xml_q2_parsed)
+        assert ret_q2["is_perfect_match"] is True
+
+        # 4. Test tùy chọn ưu tiên cột Kỳ kê khai trên Bảng kê Nội bộ -> HĐ 104 (ngày 28/03, khai Q2/2024) được tính vào Q2/2024
+        pf_q2_decl = PeriodFilter.for_quarter(2024, 2, use_declared_period_for_internal=True)
+        nb_q2_decl, _ = filter_invoices_by_period(nb_invoices, pf_q2_decl, is_internal=True)
+        assert sorted(x["so_hd"] for x in nb_q2_decl) == ["102", "104"]
+
+        # 5. Test chế độ match-xml (tự động khóa hóa đơn theo đúng các kỳ Q1, Q2 trên XML -> loại HĐ 103 ở Q3/2024)
+        pf_match = PeriodFilter.from_spec("match-xml").resolve_with_xml_periods(all_xml["periods_detail"])
+        gdt_m, _ = filter_invoices_by_period(gdt_invoices, pf_match, is_internal=False)
+        assert sorted(x["so_hd"] for x in gdt_m) == ["101", "102"]
+
+        # 6. Test cảnh báo chống so sánh chéo kỳ khi lọc Tháng 04/2024 với XML kỳ Quý Q2/2024
+        warns_captured = []
+        xml_m04 = TaxXmlParser.parse_multiple_vat_returns(
+            xml_dir, period_filter=PeriodFilter.from_spec("04/2024"), log_fn=warns_captured.append
+        )
+        assert xml_m04 is None, "Không được gộp tờ khai Quý Q2/2024 khi người dùng chỉ lọc 1 tháng 04/2024"
+        assert any("CẢNH BÁO LỆCH KỲ" in w for w in warns_captured)
+
+        # 7. Test bảng Đối chiếu theo Kỳ & xuất Excel giữ nguyên sheet cũ + thêm sheet 'Đối chiếu theo Kỳ'
+        per_rep = build_per_period_reconciliation(
+            in_gdt=gdt_invoices[:2],
+            in_nb=nb_invoices,  # Q1 có thêm HĐ 104 -> Q1 lệch, Q2 khớp 100%
+            vat_return=all_xml,
+            period_filter=pf_match,
+        )
+        assert per_rep is not None and len(per_rep["rows"]) == 2
+        row_q1, row_q2 = per_rep["rows"][0], per_rep["rows"][1]
+        assert row_q1["period_key"] == "Q1/2024" and row_q1["status"] != "Khớp đúng kỳ"
+        assert row_q2["period_key"] == "Q2/2024" and row_q2["status"] == "Khớp đúng kỳ"
+
+        out_xlsx = os.path.join(tmp_dir, "BaoCao_ChonKy.xlsx")
+        ReconciliationReportExporter.export_report(
+            out_xlsx,
+            in_reconciliation=rec_q2,
+            return_reconciliation=ret_q2,
+            period_scope_label=pf_q2.label,
+            per_period_report=per_rep,
+            period_warnings=cov["mismatch_warnings"],
+        )
+        wb = openpyxl.load_workbook(out_xlsx, data_only=False)
+        assert "Đối chiếu Tờ khai GTGT" in wb.sheetnames
+        assert "Đối chiếu Đầu vào" in wb.sheetnames
+        assert "Đối chiếu theo Kỳ" in wb.sheetnames
+        ws_pp = wb["Đối chiếu theo Kỳ"]
+        assert ws_pp.cell(5, 2).value == "Q1/2024"
+        assert ws_pp.cell(6, 2).value == "Q2/2024"
+        assert ws_pp.cell(6, 20).value == "Khớp đúng kỳ"
+        assert str(ws_pp.cell(7, 4).value).startswith("=SUM(")
+        assert "Phạm vi chọn kỳ" in str(wb["Đối chiếu Tờ khai GTGT"]["A2"].value)
+        wb.close()
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    print(">>> PASS: Chọn kỳ đối chiếu (Tháng/Quý/Năm/Khoảng ngày/Match XML/Cảnh báo lệch kỳ/Sheet theo kỳ) hoạt động chuẩn xác 100%.\n")
+
+
 if __name__ == '__main__':
     test_excel_normalizer_multi_files_and_folders()
     test_xml_parser_single_and_folder()
@@ -732,6 +870,7 @@ if __name__ == '__main__':
     test_taxpayer_status_directory_screening()
     test_ocr_worker_and_hddt_downloader()
     test_independent_main_mst_status_flow()
+    test_period_selection_and_same_period_reconciliation()
     print("=================================================================")
-    print(" TẤT CẢ 10 TEST CASES ĐỀU PASS 100%! HỆ THỐNG SẴN SÀNG SẢN XUẤT. ")
+    print(" TẤT CẢ 11 TEST CASES ĐỀU PASS 100%! HỆ THỐNG SẴN SÀNG SẢN XUẤT. ")
     print("=================================================================")

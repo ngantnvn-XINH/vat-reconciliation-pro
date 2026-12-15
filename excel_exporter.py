@@ -23,6 +23,9 @@ class ReconciliationReportExporter:
         out_reconciliation: Optional[Dict[str, Any]] = None,
         return_reconciliation: Optional[Dict[str, Any]] = None,
         nnt_risk_report: Optional[Dict[str, Any]] = None,
+        period_scope_label: Optional[str] = None,
+        per_period_report: Optional[Dict[str, Any]] = None,
+        period_warnings: Optional[List[str]] = None,
     ) -> str:
         wb = openpyxl.Workbook()
         default_sheet = wb.active
@@ -67,7 +70,8 @@ class ReconciliationReportExporter:
             
             ret_info = return_reconciliation.get('vat_return_info', {})
             ws_summary.merge_cells('A2:G2')
-            ws_summary['A2'] = f"Kỳ thuế: {ret_info.get('ky_tinh_thue', '')} - Lần nộp: {ret_info.get('lan_ke_khai', 0)} - NNT: {ret_info.get('ten_nnt', '')} (MST: {ret_info.get('ma_so_thue', '')})"
+            scope_suffix = f" | Phạm vi chọn kỳ: {period_scope_label}" if period_scope_label else ""
+            ws_summary['A2'] = f"Kỳ thuế: {ret_info.get('ky_tinh_thue', '')} - Lần nộp: {ret_info.get('lan_ke_khai', 0)} - NNT: {ret_info.get('ten_nnt', '')} (MST: {ret_info.get('ma_so_thue', '')}){scope_suffix}"
             ws_summary['A2'].font = font_sub
             ws_summary['A2'].alignment = align_center
             
@@ -323,7 +327,8 @@ class ReconciliationReportExporter:
             
             sum_info = rec_data.get('summary', {})
             ws.merge_cells('A2:O2')
-            ws['A2'] = (f"Tổng HĐ TCT: {sum_info.get('total_gdt_count',0):,} (DS: {sum_info.get('total_gdt_doanh_so',0):,.0f} | Thuế: {sum_info.get('total_gdt_tien_thue',0):,.0f})  ---  "
+            scope_prefix = f"[Kỳ: {period_scope_label}]  " if period_scope_label else ""
+            ws['A2'] = (f"{scope_prefix}Tổng HĐ TCT: {sum_info.get('total_gdt_count',0):,} (DS: {sum_info.get('total_gdt_doanh_so',0):,.0f} | Thuế: {sum_info.get('total_gdt_tien_thue',0):,.0f})  ---  "
                         f"Tổng HĐ Nội bộ: {sum_info.get('total_internal_count',0):,} (DS: {sum_info.get('total_internal_doanh_so',0):,.0f} | Thuế: {sum_info.get('total_internal_tien_thue',0):,.0f})")
             ws['A2'].font = font_sub
             ws['A2'].alignment = align_center
@@ -643,6 +648,131 @@ class ReconciliationReportExporter:
                 rr += 1
 
             ws_nnt.freeze_panes = 'A6'
+
+        # ==========================================
+        # 6. SHEET ĐỐI CHIẾU ĐÚNG KỲ THEO TỪNG KỲ RIÊNG BIỆT (BỔ SUNG NỐI TIẾP)
+        # ==========================================
+        per_rows = (per_period_report or {}).get('rows') or []
+        if per_rows:
+            ws_pp = wb.create_sheet(title='Đối chiếu theo Kỳ')
+            ws_pp.views.sheetView[0].showGridLines = True
+
+            gran_lbl = "Quý" if (per_period_report or {}).get('granularity') == 'quarter' else "Tháng"
+            ws_pp.merge_cells('A1:T1')
+            ws_pp['A1'] = f"BẢNG ĐỐI CHIẾU ĐÚNG KỲ THEO TỪNG {gran_lbl.upper()} (TCT vs NỘI BỘ vs TỜ KHAI 01/GTGT)"
+            ws_pp['A1'].font = font_title
+            ws_pp['A1'].alignment = align_center
+
+            scope_txt = period_scope_label or (per_period_report or {}).get('filter_label', 'Toàn bộ dữ liệu')
+            ws_pp.merge_cells('A2:T2')
+            ws_pp['A2'] = (
+                f"Phạm vi lọc kỳ: {scope_txt}  |  Tổng số kỳ: {len(per_rows)}  |  "
+                f"Số kỳ có chênh lệch/cảnh báo: {(per_period_report or {}).get('mismatch_period_count', 0)}"
+            )
+            ws_pp['A2'].font = font_sub
+            ws_pp['A2'].alignment = align_center
+
+            pp_headers = [
+                'STT', 'Kỳ tính thuế',
+                'SL HĐ MV\n(TCT)', 'Thuế MV\n(TCT)', 'SL HĐ MV\n(Nội bộ)', 'Thuế MV\n(Nội bộ)',
+                'Lệch Thuế MV\n(TCT - NB)',
+                '[23] GT MV\n(Tờ khai)', '[24] Thuế MV\n(Tờ khai)', 'Lệch Thuế MV\n(HĐ - [24])',
+                'SL HĐ BR\n(TCT)', 'Doanh số BR\n(TCT)', 'Thuế BR\n(TCT)',
+                'SL HĐ BR\n(Nội bộ)', 'Doanh số BR\n(Nội bộ)', 'Thuế BR\n(Nội bộ)',
+                'Lệch Thuế BR\n(TCT - NB)',
+                '[34] DT BR\n(Tờ khai)', '[35] Thuế BR\n(Tờ khai)',
+                'Đánh giá đúng kỳ'
+            ]
+            for c_idx, h in enumerate(pp_headers, 1):
+                cell = ws_pp.cell(4, c_idx, h)
+                cell.font = font_header
+                cell.fill = fill_header
+                cell.alignment = align_center
+                cell.border = border_thin
+            ws_pp.row_dimensions[4].height = 30
+
+            pp_row = 5
+            for idx_p, pr in enumerate(per_rows, 1):
+                vals = [
+                    idx_p,
+                    pr.get('period_key', ''),
+                    pr.get('in_gdt_count', 0),
+                    pr.get('in_gdt_thue', 0.0),
+                    pr.get('in_nb_count', 0),
+                    pr.get('in_nb_thue', 0.0),
+                    pr.get('diff_in_gdt_nb_thue', 0.0),
+                    pr.get('tk_ct23', 0.0),
+                    pr.get('tk_ct24', 0.0),
+                    pr.get('diff_in_tk_thue', 0.0),
+                    pr.get('out_gdt_count', 0),
+                    pr.get('out_gdt_ds', 0.0),
+                    pr.get('out_gdt_thue', 0.0),
+                    pr.get('out_nb_count', 0),
+                    pr.get('out_nb_ds', 0.0),
+                    pr.get('out_nb_thue', 0.0),
+                    pr.get('diff_out_gdt_nb_thue', 0.0),
+                    pr.get('tk_ct34', 0.0),
+                    pr.get('tk_ct35', 0.0),
+                    pr.get('status', ''),
+                ]
+                for c_idx, val in enumerate(vals, 1):
+                    cell = ws_pp.cell(pp_row, c_idx, val)
+                    cell.border = border_thin
+                    cell.font = font_regular
+                    if c_idx in (1, 2):
+                        cell.alignment = align_center
+                        if c_idx == 2:
+                            cell.font = font_bold
+                    elif c_idx == 20:
+                        cell.alignment = align_left
+                        if val == 'Khớp đúng kỳ':
+                            cell.font = font_ok
+                            cell.fill = fill_ok
+                        elif 'Thiếu' in str(val):
+                            cell.font = font_bold
+                            cell.fill = fill_warn
+                        else:
+                            cell.font = font_alert
+                            cell.fill = fill_alert
+                    else:
+                        cell.alignment = align_right
+                        cell.number_format = '#,##0'
+                        if c_idx in (7, 10, 17) and abs(float(val or 0)) > 1000:
+                            cell.font = font_alert
+                pp_row += 1
+
+            # Dòng Tổng cộng công thức động SUM
+            ws_pp.merge_cells(start_row=pp_row, start_column=1, end_row=pp_row, end_column=2)
+            c_tot = ws_pp.cell(pp_row, 1, f"TỔNG CỘNG ({len(per_rows)} KỲ)")
+            c_tot.font = font_bold
+            c_tot.alignment = align_center
+            for c_idx in range(3, 20):
+                col_let = get_column_letter(c_idx)
+                cs = ws_pp.cell(pp_row, c_idx, f"=SUM({col_let}5:{col_let}{pp_row - 1})")
+                cs.font = font_bold
+                cs.alignment = align_right
+                cs.number_format = '#,##0'
+            c_cnt_mm = ws_pp.cell(pp_row, 20, f'=COUNTIF(T5:T{pp_row - 1},"<>Khớp đúng kỳ")&" kỳ cần rà soát"')
+            c_cnt_mm.font = font_bold
+            c_cnt_mm.alignment = align_center
+            for c_idx in range(1, 21):
+                cell = ws_pp.cell(pp_row, c_idx)
+                cell.fill = fill_section
+                cell.border = border_thin
+
+            # Ghi chú cảnh báo lệch kỳ (nếu có) ngay phía dưới bảng
+            if period_warnings:
+                pp_row += 2
+                ws_pp.cell(pp_row, 1, "CẢNH BÁO ĐỘ PHỦ / LỆCH KỲ GIỮA CÁC NGUỒN DỮ LIỆU:").font = font_alert
+                for w_txt in period_warnings:
+                    pp_row += 1
+                    ws_pp.merge_cells(start_row=pp_row, start_column=1, end_row=pp_row, end_column=20)
+                    cw = ws_pp.cell(pp_row, 1, f"• {w_txt}")
+                    cw.font = font_alert
+                    cw.fill = fill_warn
+                    cw.alignment = align_left
+
+            ws_pp.freeze_panes = 'C5'
         
         if len(wb.sheetnames) > 1 and default_sheet.title in wb.sheetnames:
             wb.remove(default_sheet)

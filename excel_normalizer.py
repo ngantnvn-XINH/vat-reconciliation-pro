@@ -579,7 +579,9 @@ class ExcelNormalizer:
             
             raw_ts = get_val('thue_suat')
             ts_float, ts_text = parse_tax_rate(raw_ts)
-            ky_ke_khai = clean_str(get_val('ky_ke_khai'))
+            ky_ke_khai_raw = clean_str(get_val('ky_ke_khai'))
+            ky_ke_khai_explicit = bool(ky_ke_khai_raw)
+            ky_ke_khai = ky_ke_khai_raw
             
             if not ky_ke_khai and dt_obj:
                 ky_ke_khai = f"T{dt_obj.month:02d}/{dt_obj.year}"
@@ -635,6 +637,7 @@ class ExcelNormalizer:
                 'tien_thue': tien_thue,
                 'tong_tien': doanh_so + tien_thue,
                 'ky_ke_khai': ky_ke_khai,
+                'ky_ke_khai_explicit': ky_ke_khai_explicit,
                 'trang_thai_hd': trang_thai_hd,
                 'currency': orig_currency,
                 'ty_gia': ty_gia if ty_gia > 0 else 1.0,

@@ -7,3 +7,9 @@ __pycache__/
 dist/
 build/
 output/
+BaoCao_*.xlsx
+KetQua_*.xlsx
+DanhBa_*.xlsx
+TRANG_THAI_*.xlsx
+HDDT_*.xlsx
+test_output_*.xlsx

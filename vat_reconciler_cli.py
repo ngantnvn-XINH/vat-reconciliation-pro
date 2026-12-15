@@ -21,6 +21,12 @@ from excel_exporter import ReconciliationReportExporter
 from mst_lookup import MstLookupEngine
 from vat_rate_auditor import audit_excel_sources
 from taxpayer_status_checker import load_taxpayer_directory, screen_invoices_against_directory
+from period_filter import (
+    PeriodFilter,
+    filter_invoices_by_period,
+    analyze_period_coverage,
+    build_per_period_reconciliation,
+)
 
 
 def main():
@@ -40,6 +46,24 @@ def main():
     parser.add_argument('--rate-out', help="Đường dẫn file Excel xuất kết quả Sổ tay Kiểm tra Thuế suất GTGT", default="KetQua_RaSoat_ThueSuat_GTGT.xlsx")
 
     parser.add_argument('--nnt-dir', help="File hoặc Thư mục Danh bạ Trạng thái hoạt động NNT (Excel/CSV) để rà soát rủi ro hóa đơn", default=None)
+
+    parser.add_argument(
+        '--period',
+        help="Chọn kỳ đối chiếu đúng trọng tâm (VD: '08/2024', 'Q3/2024', '2024', 'Q1/2024,Q2/2024', '01/2024..06/2024', 'match-xml')",
+        default=None,
+    )
+    parser.add_argument('--from-date', help="Lọc từ ngày (DD/MM/YYYY hoặc YYYY-MM-DD)", default=None)
+    parser.add_argument('--to-date', help="Lọc đến ngày (DD/MM/YYYY hoặc YYYY-MM-DD)", default=None)
+    parser.add_argument(
+        '--match-xml-periods',
+        action='store_true',
+        help="Tự động lọc hóa đơn/bảng kê khớp đúng các kỳ có trên Tờ khai XML 01/GTGT",
+    )
+    parser.add_argument(
+        '--use-declared-period',
+        action='store_true',
+        help="Ưu tiên lọc Bảng kê Nội bộ theo cột Kỳ kê khai (nếu có) thay vì Ngày lập HĐ",
+    )
     
     args = parser.parse_args()
     
@@ -89,30 +113,85 @@ def main():
             print("="*70)
             return
     
+    # Khởi tạo bộ lọc kỳ so sánh
+    p_filter = PeriodFilter.from_spec(
+        period_spec=args.period,
+        from_date=args.from_date,
+        to_date=args.to_date,
+        match_xml_periods=args.match_xml_periods,
+        use_declared_period_for_internal=args.use_declared_period,
+    )
+    if p_filter.is_active:
+        print(f"[*] Phạm vi chọn kỳ đối chiếu: {p_filter.label}")
+
     in_gdt_list = []
     in_nb_list = []
     out_gdt_list = []
     out_nb_list = []
+    vat_ret = None
+    period_warnings = []
+
+    if args.xml:
+        print(f"[*] Đang phân tích hồ sơ XML tờ khai 01/GTGT: {args.xml}...")
+        vat_ret = TaxXmlParser.parse_multiple_vat_returns(args.xml, log_fn=print, period_filter=p_filter)
+        if vat_ret:
+            print(f"    -> NNT: {vat_ret['ten_nnt']} | Kỳ/Giai đoạn: {vat_ret['ky_tinh_thue']} | Lần nộp: {vat_ret['lan_ke_khai']}")
+            period_warnings.extend(vat_ret.get('filter_warnings') or [])
+            if p_filter.mode == 'match_xml':
+                p_filter = p_filter.resolve_with_xml_periods(vat_ret.get('periods_detail') or [])
+                print(f"[*] Tự động khóa kỳ theo Tờ khai XML: {p_filter.label}")
+        elif p_filter.mode == 'match_xml':
+            print("[!] Không tìm thấy tờ khai XML 01/GTGT hợp lệ -> Chuyển về đối chiếu toàn bộ dữ liệu.")
+            p_filter = PeriodFilter.all_periods()
+    elif p_filter.mode == 'match_xml':
+        print("[!] Chưa truyền --xml nên không thể lọc theo kỳ XML -> Chuyển về toàn bộ dữ liệu.")
+        p_filter = PeriodFilter.all_periods()
     
     if args.in_gdt:
         print(f"[*] Đang chuẩn hóa HĐĐT Mua vào (TCT): {args.in_gdt}...")
         in_gdt_list = ExcelNormalizer.normalize_multiple_sources(args.in_gdt, deduplicate=True, invoice_side='in', log_fn=print)
         print(f"    -> Đã nạp & chuẩn hóa thành công: {len(in_gdt_list):,} hóa đơn")
+        if p_filter.is_active:
+            in_gdt_list, st = filter_invoices_by_period(in_gdt_list, p_filter, is_internal=False)
+            print(f"    -> Lọc kỳ [{p_filter.label}]: giữ {st['kept']:,}/{st['total']:,} HĐ (loại {st['excluded']:,} HĐ ngoài kỳ)")
         
     if args.in_nb:
         print(f"[*] Đang chuẩn hóa Bảng kê Mua vào (Nội bộ): {args.in_nb}...")
         in_nb_list = ExcelNormalizer.normalize_multiple_sources(args.in_nb, deduplicate=False, invoice_side='in', log_fn=print)
         print(f"    -> Đã nạp & chuẩn hóa thành công: {len(in_nb_list):,} hóa đơn")
+        if p_filter.is_active:
+            in_nb_list, st = filter_invoices_by_period(in_nb_list, p_filter, is_internal=True)
+            print(f"    -> Lọc kỳ [{p_filter.label}]: giữ {st['kept']:,}/{st['total']:,} HĐ (loại {st['excluded']:,} HĐ ngoài kỳ)")
         
     if args.out_gdt:
         print(f"[*] Đang chuẩn hóa HĐĐT Bán ra (TCT): {args.out_gdt}...")
         out_gdt_list = ExcelNormalizer.normalize_multiple_sources(args.out_gdt, deduplicate=True, invoice_side='out', log_fn=print)
         print(f"    -> Đã nạp & chuẩn hóa thành công: {len(out_gdt_list):,} hóa đơn")
+        if p_filter.is_active:
+            out_gdt_list, st = filter_invoices_by_period(out_gdt_list, p_filter, is_internal=False)
+            print(f"    -> Lọc kỳ [{p_filter.label}]: giữ {st['kept']:,}/{st['total']:,} HĐ (loại {st['excluded']:,} HĐ ngoài kỳ)")
         
     if args.out_nb:
         print(f"[*] Đang chuẩn hóa Bảng kê Bán ra (Nội bộ): {args.out_nb}...")
         out_nb_list = ExcelNormalizer.normalize_multiple_sources(args.out_nb, deduplicate=False, invoice_side='out', log_fn=print)
         print(f"    -> Đã nạp & chuẩn hóa thành công: {len(out_nb_list):,} hóa đơn")
+        if p_filter.is_active:
+            out_nb_list, st = filter_invoices_by_period(out_nb_list, p_filter, is_internal=True)
+            print(f"    -> Lọc kỳ [{p_filter.label}]: giữ {st['kept']:,}/{st['total']:,} HĐ (loại {st['excluded']:,} HĐ ngoài kỳ)")
+
+    # Kiểm tra độ phủ & cảnh báo lệch kỳ giữa các nguồn sau khi lọc
+    cov = analyze_period_coverage(
+        in_gdt=in_gdt_list,
+        in_nb=in_nb_list,
+        out_gdt=out_gdt_list,
+        out_nb=out_nb_list,
+        xml_periods_detail=(vat_ret.get('periods_detail') or []) if vat_ret else [],
+        use_declared_period_for_internal=p_filter.use_declared_period_for_internal,
+    )
+    for w in cov.get('mismatch_warnings') or []:
+        if w not in period_warnings:
+            period_warnings.append(w)
+        print(f"[!] {w}")
         
     in_rec = None
     if in_gdt_list or in_nb_list:
@@ -135,20 +214,24 @@ def main():
         print(f"    + Chỉ có ở Nội bộ: {s['only_in_internal_count']:,} HĐ")
         
     ret_rec = None
-    if args.xml:
-        print(f"[*] Đang phân tích hồ sơ XML tờ khai 01/GTGT: {args.xml}...")
-        vat_ret = TaxXmlParser.parse_multiple_vat_returns(args.xml, log_fn=print)
-        if vat_ret:
-            print(f"    -> NNT: {vat_ret['ten_nnt']} | Kỳ/Giai đoạn: {vat_ret['ky_tinh_thue']} | Lần nộp: {vat_ret['lan_ke_khai']}")
-            
-            final_in = in_nb_list if in_nb_list else in_gdt_list
-            final_out = out_nb_list if out_nb_list else out_gdt_list
-            
-            print("[*] Đang đối chiếu tổng hợp với các chỉ tiêu tờ khai 01/GTGT...")
-            ret_rec = VatReconciler.reconcile_with_vat_return(final_in, final_out, vat_ret)
-            for comp in ret_rec['comparisons']:
-                diff_str = f"{comp['chenh_lech']:+,.0f}" if comp['chenh_lech'] != 0 else "0"
-                print(f"    - Chỉ tiêu {comp['chi_tieu_ma']:5s} | HĐ: {comp['so_hoa_don']:>14,.0f} | Tờ khai: {comp['so_to_khai']:>14,.0f} | Lệch: {diff_str:>14s} | {comp['danh_gia']}")
+    if vat_ret:
+        final_in = in_nb_list if in_nb_list else in_gdt_list
+        final_out = out_nb_list if out_nb_list else out_gdt_list
+        
+        print("[*] Đang đối chiếu tổng hợp với các chỉ tiêu tờ khai 01/GTGT...")
+        ret_rec = VatReconciler.reconcile_with_vat_return(final_in, final_out, vat_ret)
+        for comp in ret_rec['comparisons']:
+            diff_str = f"{comp['chenh_lech']:+,.0f}" if comp['chenh_lech'] != 0 else "0"
+            print(f"    - Chỉ tiêu {comp['chi_tieu_ma']:5s} | HĐ: {comp['so_hoa_don']:>14,.0f} | Tờ khai: {comp['so_to_khai']:>14,.0f} | Lệch: {diff_str:>14s} | {comp['danh_gia']}")
+
+    per_period_report = build_per_period_reconciliation(
+        in_gdt=in_gdt_list,
+        in_nb=in_nb_list,
+        out_gdt=out_gdt_list,
+        out_nb=out_nb_list,
+        vat_return=vat_ret,
+        period_filter=p_filter,
+    )
 
     nnt_risk_report = None
     if args.nnt_dir:
@@ -168,7 +251,16 @@ def main():
             print(f"    -> Đã rà soát {tn['total_invoices']:,} HĐ: Rủi ro cao={tn['high_risk_count']:,} | Cảnh báo={tn['warn_count']:,} | Ngoài danh bạ={tn['missing_count']:,} | An toàn={tn['safe_count']:,}")
             
     print(f"[*] Đang xuất báo cáo Excel đối chiếu: {args.out}...")
-    saved_file = ReconciliationReportExporter.export_report(args.out, in_rec, out_rec, ret_rec, nnt_risk_report=nnt_risk_report)
+    saved_file = ReconciliationReportExporter.export_report(
+        args.out,
+        in_rec,
+        out_rec,
+        ret_rec,
+        nnt_risk_report=nnt_risk_report,
+        period_scope_label=p_filter.label if p_filter.is_active else None,
+        per_period_report=per_period_report,
+        period_warnings=period_warnings or None,
+    )
     print(f"\n>>> THÀNH CÔNG! Báo cáo đã lưu tại: {os.path.abspath(saved_file)}")
     print("="*70)
 

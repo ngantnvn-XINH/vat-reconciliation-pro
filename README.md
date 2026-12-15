@@ -6,6 +6,7 @@
 3. **Đối chiếu Tổng hợp Hóa đơn vs Tờ khai thuế 01/GTGT (1 kỳ hoặc Cả thư mục GTGT nhiều kỳ/nhiều năm)** — tự động lọc tờ khai `01/GTGT`, chốt bản bổ sung cuối cùng của từng kỳ, cộng gộp chỉ tiêu `[23]`..`[36]` toàn giai đoạn và xuất thêm sheet **`Chi tiết Tờ khai theo Kỳ`**.
 4. **Tra cứu Danh bạ Mã số thuế & Tình trạng hoạt động Doanh nghiệp (`mst_lookup.py`)** — dán danh sách MST hoặc quét tự động toàn bộ MST từ file/thư mục Excel bảng kê, tra cứu đa luồng dữ liệu đồng bộ Tổng cục Thuế (`gdt.gov.vn`) lấy **Tên doanh nghiệp, Tình trạng hoạt động, Phân loại rủi ro (Bỏ địa chỉ ĐKKD / Ngừng hoạt động / Tạm ngừng / Đang hoạt động), Địa chỉ trụ sở, Người đại diện pháp luật** và xuất ra file Excel Danh bạ MST chuẩn đẹp.
 5. **Sổ tay Kiểm tra Thuế suất GTGT 2020–2026 (`vat_rate_auditor.py`)** — tự động phân kỳ theo 8 giai đoạn chính sách giảm thuế GTGT (`NĐ 15/2022` -> `NĐ 174/2025` & `Luật 48/2024/QH15`), kiểm tra ưu tiên nhóm `5%`/`KCT`/`KKT`, danh mục loại trừ Phụ lục I/II/III (`10%`), kiểm tra số học tiền thuế, tính chênh lệch và xuất báo cáo Excel kèm **căn cứ pháp lý chi tiết từng dòng**.
+6. **Chọn kỳ đối chiếu Đúng kỳ – Đúng trọng tâm (`period_filter.py`)** — cho phép chọn chính xác **Theo Tháng**, **Theo Quý**, **Theo Năm**, **Khoảng ngày (`Từ ngày - Đến ngày`)**, **Tích chọn 1 hoặc nhiều kỳ**, hoặc **Tự động khớp đúng các kỳ có trên Tờ khai XML**; tích hợp nút **Quét kỳ từ dữ liệu** để phát hiện ngay tình trạng lệch kỳ giữa TCT / Nội bộ / XML và xuất bổ sung sheet **`Đối chiếu theo Kỳ`** so sánh đúng từng kỳ riêng biệt.
 
 ---
 
@@ -52,9 +53,10 @@ Click đúp file `run.bat` (trên Windows) hoặc gõ:
 ```bash
 python vat_reconciler_gui.py
 ```
-1. Nhấp các nút **"Chọn file..."** để chọn file hóa đơn TCT, bảng kê nội bộ hoặc tờ khai XML.
-2. Nhấn nút **"▶ THỰC HIỆN ĐỐI CHIẾU SỐ LIỆU"**.
-3. Xem kết quả nhanh trên bảng Dashboard và nhấn **"📊 Mở File Excel Báo Cáo"** để xem chi tiết.
+1. Nhấp các nút **"Chọn file..."** / **"Chọn cả thư mục..."** để chọn file hóa đơn TCT, bảng kê nội bộ hoặc tờ khai XML.
+2. Tại mục **1B. Chọn kỳ đối chiếu**, bấm **"🔎 Quét kỳ từ dữ liệu"** để xem các kỳ có trong từng nguồn (và phát hiện sớm lệch kỳ), sau đó chọn đúng kỳ cần so sánh (Theo Tháng / Theo Quý / Theo Năm / Khoảng ngày / Tích chọn kỳ / Tự động khớp kỳ XML).
+3. Nhấn nút **"▶ THỰC HIỆN ĐỐI CHIẾU SỐ LIỆU"**.
+4. Xem kết quả nhanh trên bảng Dashboard và nhấn **"📊 Mở File Excel Báo Cáo"** để xem chi tiết (kèm sheet **`Đối chiếu theo Kỳ`**).
 
 ### Cách 2: Chạy Dòng Lệnh (CLI)
 ```bash
@@ -64,8 +66,16 @@ python vat_reconciler_cli.py \
     --out-gdt "Hoadon_Banra_TCT.xlsx" \
     --out-nb "Bangke_Banra_Noibo.xlsx" \
     --xml "ToKhai_01_GTGT.xml" \
+    --period "Q2/2024" \
     --out "KetQua_DoiChieu_ThueGTGT.xlsx"
 ```
+
+Các tùy chọn lọc kỳ hỗ trợ trên CLI:
+- `--period "08/2024"` / `--period "Q3/2024"` / `--period "2024"`
+- `--period "Q1/2024,Q2/2024"` hoặc `--period "01/2024..06/2024"`
+- `--from-date "01/07/2024" --to-date "30/09/2024"`
+- `--match-xml-periods` (hoặc `--period "match-xml"`): tự động lọc hóa đơn khớp đúng các kỳ có trên XML 01/GTGT
+- `--use-declared-period`: ưu tiên lọc Bảng kê Nội bộ theo cột `Kỳ kê khai` (nếu có)
 
 Chạy riêng Sổ tay Kiểm tra Thuế suất GTGT qua CLI:
 ```bash
@@ -86,6 +96,7 @@ vat_reconciliation_pro/
 ├── excel_normalizer.py       # Bộ chuẩn hóa định dạng Excel thông minh
 ├── xml_parser.py             # Trích xuất chỉ tiêu Tờ khai 01/GTGT XML
 ├── reconciler.py             # Thuật toán đối chiếu HĐ và Tờ khai
+├── period_filter.py          # Bộ chọn kỳ đối chiếu, cảnh báo lệch kỳ & đối chiếu theo từng kỳ
 ├── taxpayer_status_checker.py # Rà soát rủi ro hóa đơn theo Danh bạ Trạng thái NNT
 ├── vat_rate_auditor.py       # Sổ tay Kiểm tra Thuế suất GTGT (8 kỳ 2020-2026)
 ├── excel_exporter.py         # Xuất báo cáo Excel đối chiếu chuyên sâu

@@ -252,17 +252,75 @@ class TaxXmlParser:
         return info
 
     @staticmethod
+    def aggregate_vat_returns(
+        effective_periods: List[Dict[str, Any]],
+        total_xml_scanned: Optional[int] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Cộng gộp danh sách các tờ khai 01/GTGT hiệu lực cuối cùng đã sắp xếp theo kỳ."""
+        if not effective_periods:
+            return None
+
+        ordered = sorted(
+            effective_periods,
+            key=lambda x: (x.get('period_sort_key', (0, 0)), str(x.get('period_key', ''))),
+        )
+        scanned = total_xml_scanned if total_xml_scanned is not None else len(ordered)
+
+        if len(ordered) == 1:
+            single = dict(ordered[0])
+            single['periods_detail'] = [ordered[0]]
+            single['total_xml_scanned'] = scanned
+            single['effective_periods_count'] = 1
+            return single
+
+        sum_fields = [
+            'ct23', 'ct23a', 'ct24', 'ct24a', 'ct25',
+            'ct26', 'ct27', 'ct28', 'ct29', 'ct30', 'ct31',
+            'ct32', 'ct33', 'ct32a', 'ct34', 'ct35', 'ct36',
+            'ct37', 'ct38', 'ct40', 'ct41', 'ct42'
+        ]
+
+        first_p = ordered[0]
+        last_p = ordered[-1]
+        period_range_label = (
+            f"{first_p['period_key']} -> {last_p['period_key']} ({len(ordered)} kỳ)"
+            if len(ordered) > 1
+            else first_p['ky_tinh_thue']
+        )
+
+        aggregated: Dict[str, Any] = {
+            'file_name': f"{len(ordered)} tờ khai 01/GTGT ({period_range_label})",
+            'ma_so_thue': last_p.get('ma_so_thue') or first_p.get('ma_so_thue', ''),
+            'ten_nnt': last_p.get('ten_nnt') or first_p.get('ten_nnt', ''),
+            'ky_tinh_thue': period_range_label,
+            'lan_ke_khai': f"Chốt bản cuối mỗi kỳ ({len(ordered)} kỳ / {scanned} XML)",
+            'ngay_nop': last_p.get('ngay_nop', ''),
+            'ct22': first_p.get('ct22', 0.0),
+            'ct43': last_p.get('ct43', 0.0),
+            'periods_detail': ordered,
+            'total_xml_scanned': scanned,
+            'effective_periods_count': len(ordered),
+        }
+
+        for sf in sum_fields:
+            aggregated[sf] = sum(float(p.get(sf, 0.0)) for p in ordered)
+
+        return aggregated
+
+    @staticmethod
     def parse_multiple_vat_returns(
         path_or_paths: Union[str, List[str]],
-        log_fn=None
+        log_fn=None,
+        period_filter=None,
     ) -> Optional[Dict[str, Any]]:
         """
         Đọc 1 file XML, nhiều file XML hoặc cả thư mục chứa tờ khai XML nhiều kỳ / nhiều năm:
         1. Tự động lọc chỉ lấy tờ khai 01/GTGT.
         2. Với mỗi kỳ tính thuế (`period_key`), tự động chọn tờ khai có `lan_ke_khai` lớn nhất
            (bản bổ sung cuối cùng của kỳ đó; nếu trùng lần bổ sung thì lấy `ngay_nop` mới nhất).
-        3. Cộng gộp các chỉ tiêu phát sinh trong kỳ (`ct23`..`ct36`) của tất cả các kỳ hiệu lực cuối cùng.
-        4. Lưu danh sách `periods_detail` đã sắp xếp theo thời gian để xuất báo cáo chi tiết từng kỳ.
+        3. (Mới) Nếu có `period_filter`, chỉ giữ lại đúng các kỳ tờ khai thuộc phạm vi chọn để so sánh đúng kỳ.
+        4. Cộng gộp các chỉ tiêu phát sinh trong kỳ (`ct23`..`ct36`) của các kỳ đã chốt.
+        5. Lưu danh sách `periods_detail` đã sắp xếp theo thời gian để xuất báo cáo chi tiết từng kỳ.
         """
         xml_files = resolve_input_paths(path_or_paths, ('.xml',))
         if not xml_files:
@@ -282,14 +340,6 @@ class TaxXmlParser:
         if not parsed_list:
             return None
 
-        # Nếu chỉ có đúng 1 file tờ khai -> trả về cấu trúc tương thích hoàn toàn, kèm periods_detail = [ret]
-        if len(parsed_list) == 1:
-            single = parsed_list[0]
-            single['periods_detail'] = [single]
-            single['total_xml_scanned'] = 1
-            single['effective_periods_count'] = 1
-            return single
-
         # Nhóm theo period_key và chọn bản bổ sung cuối cùng cho từng kỳ
         by_period: Dict[str, List[Dict[str, Any]]] = {}
         for item in parsed_list:
@@ -307,43 +357,36 @@ class TaxXmlParser:
         # Sắp xếp các kỳ theo thứ tự thời gian
         effective_periods.sort(key=lambda x: (x.get('period_sort_key', (0, 0)), str(x.get('period_key', ''))))
 
-        if log_fn:
+        # Lọc đúng kỳ theo period_filter (nếu có)
+        filter_warnings: List[str] = []
+        excluded_count = 0
+        if period_filter is not None and getattr(period_filter, 'is_active', False) and getattr(period_filter, 'mode', '') != 'match_xml':
+            from period_filter import filter_xml_periods_by_period
+            kept, excluded, warns = filter_xml_periods_by_period(effective_periods, period_filter)
+            filter_warnings.extend(warns)
+            excluded_count = len(excluded)
+            for w in warns:
+                if log_fn:
+                    log_fn(f"   [!] {w}")
+            if log_fn:
+                log_fn(
+                    f"   + Lọc Tờ khai XML theo kỳ [{period_filter.label}]: "
+                    f"giữ {len(kept)}/{len(effective_periods)} kỳ (loại {excluded_count} kỳ ngoài phạm vi)."
+                )
+            effective_periods = kept
+            if not effective_periods:
+                if log_fn:
+                    log_fn(f"   [!] Không có tờ khai 01/GTGT nào khớp với kỳ đã chọn ({period_filter.label}).")
+                return None
+
+        if len(parsed_list) > 1 and log_fn:
             log_fn(
                 f"   + Đã quét {len(parsed_list)} tờ khai 01/GTGT -> Chốt {len(effective_periods)} kỳ tính thuế hiệu lực cuối cùng "
                 f"(Từ kỳ {effective_periods[0]['period_key']} đến {effective_periods[-1]['period_key']})."
             )
 
-        # Cộng gộp các chỉ tiêu phát sinh qua các kỳ
-        sum_fields = [
-            'ct23', 'ct23a', 'ct24', 'ct24a', 'ct25',
-            'ct26', 'ct27', 'ct28', 'ct29', 'ct30', 'ct31',
-            'ct32', 'ct33', 'ct32a', 'ct34', 'ct35', 'ct36',
-            'ct37', 'ct38', 'ct40', 'ct41', 'ct42'
-        ]
-
-        first_p = effective_periods[0]
-        last_p = effective_periods[-1]
-        period_range_label = (
-            f"{first_p['period_key']} -> {last_p['period_key']} ({len(effective_periods)} kỳ)"
-            if len(effective_periods) > 1
-            else first_p['ky_tinh_thue']
-        )
-
-        aggregated: Dict[str, Any] = {
-            'file_name': f"{len(effective_periods)} tờ khai 01/GTGT ({period_range_label})",
-            'ma_so_thue': last_p.get('ma_so_thue') or first_p.get('ma_so_thue', ''),
-            'ten_nnt': last_p.get('ten_nnt') or first_p.get('ten_nnt', ''),
-            'ky_tinh_thue': period_range_label,
-            'lan_ke_khai': f"Chốt bản cuối mỗi kỳ ({len(effective_periods)} kỳ / {len(parsed_list)} XML)",
-            'ngay_nop': last_p.get('ngay_nop', ''),
-            'ct22': first_p.get('ct22', 0.0),  # Kỳ đầu tiên chuyển sang
-            'ct43': last_p.get('ct43', 0.0),   # Kỳ cuối cùng còn được khấu trừ chuyển kỳ sau
-            'periods_detail': effective_periods,
-            'total_xml_scanned': len(parsed_list),
-            'effective_periods_count': len(effective_periods),
-        }
-
-        for sf in sum_fields:
-            aggregated[sf] = sum(float(p.get(sf, 0.0)) for p in effective_periods)
-
-        return aggregated
+        result = TaxXmlParser.aggregate_vat_returns(effective_periods, total_xml_scanned=len(parsed_list))
+        if result is not None:
+            result['filter_warnings'] = filter_warnings
+            result['excluded_periods_count'] = excluded_count
+        return result

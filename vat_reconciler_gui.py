@@ -21,6 +21,31 @@ from excel_exporter import ReconciliationReportExporter
 from mst_lookup import MstLookupEngine
 from vat_rate_auditor import audit_excel_sources
 from taxpayer_status_checker import load_taxpayer_directory, screen_invoices_against_directory
+from period_filter import (
+    PeriodFilter,
+    filter_invoices_by_period,
+    analyze_period_coverage,
+    build_per_period_reconciliation,
+)
+
+
+PERIOD_MODE_ALL = "Toàn bộ dữ liệu (Không lọc kỳ)"
+PERIOD_MODE_MATCH_XML = "Tự động khớp đúng các kỳ có trên Tờ khai XML"
+PERIOD_MODE_MONTH = "Theo Tháng (MM/YYYY)"
+PERIOD_MODE_QUARTER = "Theo Quý (Q1..Q4/YYYY)"
+PERIOD_MODE_YEAR = "Theo Năm (YYYY)"
+PERIOD_MODE_DATE_RANGE = "Khoảng thời gian (Từ ngày - Đến ngày)"
+PERIOD_MODE_LIST = "Chọn kỳ cụ thể (1 hoặc nhiều kỳ)"
+
+PERIOD_MODES = [
+    PERIOD_MODE_ALL,
+    PERIOD_MODE_MATCH_XML,
+    PERIOD_MODE_MONTH,
+    PERIOD_MODE_QUARTER,
+    PERIOD_MODE_YEAR,
+    PERIOD_MODE_DATE_RANGE,
+    PERIOD_MODE_LIST,
+]
 
 
 class VatReconcilerApp:
@@ -39,6 +64,19 @@ class VatReconcilerApp:
         self.var_nnt_dir = tk.StringVar()
         self.var_out_file = tk.StringVar(value=os.path.abspath("BaoCao_DoiChieu_ThueGTGT.xlsx"))
         self.last_output_path = None
+
+        # Biến Chọn kỳ đối chiếu (Đúng kỳ - Đúng trọng tâm)
+        import datetime as _dt
+        _now = _dt.date.today()
+        self.var_period_mode = tk.StringVar(value=PERIOD_MODE_ALL)
+        self.var_period_month = tk.StringVar(value=f"{_now.month:02d}")
+        self.var_period_quarter = tk.StringVar(value=f"Q{(_now.month - 1) // 3 + 1}")
+        self.var_period_year = tk.StringVar(value=str(_now.year))
+        self.var_period_from_date = tk.StringVar(value=f"01/01/{_now.year}")
+        self.var_period_to_date = tk.StringVar(value=f"31/12/{_now.year}")
+        self.var_period_list = tk.StringVar(value="")
+        self.var_use_declared_period = tk.BooleanVar(value=False)
+        self.scanned_period_coverage = None
 
         # Biến Tab 2: Tra cứu Danh bạ Mã số thuế
         self.var_mst_files = tk.StringVar()
@@ -184,6 +222,79 @@ class VatReconcilerApp:
                 self.var_out_file.set(os.path.normpath(fn))
         btn_out = tk.Button(grp_input, text="Đổi vị trí lưu...", command=browse_out, width=15, bg="#E1EBF5", font=("Segoe UI", 8))
         btn_out.grid(row=6, column=2, padx=2, pady=(8, 3))
+
+        # 1B. Khung Chọn kỳ đối chiếu (So sánh đúng kỳ - Đúng trọng tâm)
+        grp_period = tk.LabelFrame(
+            main_frame,
+            text="  1B. Chọn kỳ đối chiếu (So sánh đúng kỳ - Đúng trọng tâm, tránh lệch chéo kỳ)  ",
+            font=("Segoe UI", 9, "bold"),
+            fg="#1F4E79",
+            padx=10,
+            pady=6,
+        )
+        grp_period.pack(fill=tk.X, pady=(0, 8))
+
+        p_row1 = tk.Frame(grp_period)
+        p_row1.pack(fill=tk.X, pady=(0, 4))
+
+        tk.Label(p_row1, text="Phạm vi kỳ so sánh:", width=18, anchor="w", font=("Segoe UI", 9, "bold")).pack(side=tk.LEFT)
+        self.cmb_period_mode = ttk.Combobox(
+            p_row1,
+            textvariable=self.var_period_mode,
+            values=PERIOD_MODES,
+            state="readonly",
+            width=38,
+            font=("Segoe UI", 9),
+        )
+        self.cmb_period_mode.pack(side=tk.LEFT, padx=(0, 8))
+        self.cmb_period_mode.bind("<<ComboboxSelected>>", lambda _e: self._refresh_period_controls())
+
+        self.period_detail_frame = tk.Frame(p_row1)
+        self.period_detail_frame.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+        self.btn_scan_periods = tk.Button(
+            p_row1,
+            text="🔎 Quét kỳ từ dữ liệu",
+            command=self.start_scan_periods,
+            bg="#FFF2CC",
+            fg="#7F6000",
+            font=("Segoe UI", 8, "bold"),
+            padx=8,
+        )
+        self.btn_scan_periods.pack(side=tk.RIGHT, padx=(4, 0))
+
+        self.btn_pick_common = tk.Button(
+            p_row1,
+            text="⚡ Chọn kỳ chung",
+            command=self.apply_common_periods,
+            bg="#E2EFDA",
+            fg="#385623",
+            font=("Segoe UI", 8, "bold"),
+            padx=8,
+            state=tk.DISABLED,
+        )
+        self.btn_pick_common.pack(side=tk.RIGHT, padx=(4, 0))
+
+        p_row2 = tk.Frame(grp_period)
+        p_row2.pack(fill=tk.X)
+
+        tk.Checkbutton(
+            p_row2,
+            text='Ưu tiên lọc Bảng kê Nội bộ theo cột "Kỳ kê khai" (nếu có)',
+            variable=self.var_use_declared_period,
+            font=("Segoe UI", 8),
+        ).pack(side=tk.LEFT)
+
+        self.lbl_period_scan_status = tk.Label(
+            p_row2,
+            text="Mẹo: Bấm 'Quét kỳ từ dữ liệu' để xem ngay các kỳ có trong TCT / Nội bộ / XML và tránh so sánh lệch kỳ.",
+            font=("Segoe UI", 8, "italic"),
+            fg="#595959",
+            anchor="e",
+        )
+        self.lbl_period_scan_status.pack(side=tk.RIGHT, padx=(8, 0))
+
+        self._refresh_period_controls()
         
         btn_frame = tk.Frame(main_frame)
         btn_frame.pack(fill=tk.X, pady=(0, 10))
@@ -584,6 +695,324 @@ class VatReconcilerApp:
         self.txt_log.see(tk.END)
         self.root.update_idletasks()
         
+    def _refresh_period_controls(self):
+        for w in self.period_detail_frame.winfo_children():
+            w.destroy()
+
+        mode = self.var_period_mode.get()
+        years_vals = [str(y) for y in range(2018, 2029)]
+        if self.scanned_period_coverage and self.scanned_period_coverage.get("all_years"):
+            merged_y = sorted(set(years_vals) | set(self.scanned_period_coverage["all_years"]))
+            years_vals = merged_y
+
+        if mode == PERIOD_MODE_ALL:
+            tk.Label(
+                self.period_detail_frame,
+                text="So sánh tất cả hóa đơn & tờ khai đã nạp (tự cảnh báo nếu lệch kỳ giữa các nguồn)",
+                font=("Segoe UI", 8, "italic"),
+                fg="#595959",
+            ).pack(side=tk.LEFT)
+        elif mode == PERIOD_MODE_MATCH_XML:
+            tk.Label(
+                self.period_detail_frame,
+                text="Tự động lọc hóa đơn/bảng kê khớp đúng các kỳ có trong Tờ khai XML 01/GTGT",
+                font=("Segoe UI", 8, "italic"),
+                fg="#1F4E79",
+            ).pack(side=tk.LEFT)
+        elif mode == PERIOD_MODE_MONTH:
+            tk.Label(self.period_detail_frame, text="Tháng:", font=("Segoe UI", 9)).pack(side=tk.LEFT)
+            ttk.Combobox(
+                self.period_detail_frame,
+                textvariable=self.var_period_month,
+                values=[f"{m:02d}" for m in range(1, 13)],
+                state="readonly",
+                width=4,
+            ).pack(side=tk.LEFT, padx=(3, 8))
+            tk.Label(self.period_detail_frame, text="Năm:", font=("Segoe UI", 9)).pack(side=tk.LEFT)
+            ttk.Combobox(
+                self.period_detail_frame,
+                textvariable=self.var_period_year,
+                values=years_vals,
+                width=6,
+            ).pack(side=tk.LEFT, padx=(3, 0))
+        elif mode == PERIOD_MODE_QUARTER:
+            tk.Label(self.period_detail_frame, text="Quý:", font=("Segoe UI", 9)).pack(side=tk.LEFT)
+            ttk.Combobox(
+                self.period_detail_frame,
+                textvariable=self.var_period_quarter,
+                values=["Q1", "Q2", "Q3", "Q4"],
+                state="readonly",
+                width=4,
+            ).pack(side=tk.LEFT, padx=(3, 8))
+            tk.Label(self.period_detail_frame, text="Năm:", font=("Segoe UI", 9)).pack(side=tk.LEFT)
+            ttk.Combobox(
+                self.period_detail_frame,
+                textvariable=self.var_period_year,
+                values=years_vals,
+                width=6,
+            ).pack(side=tk.LEFT, padx=(3, 0))
+        elif mode == PERIOD_MODE_YEAR:
+            tk.Label(self.period_detail_frame, text="Năm:", font=("Segoe UI", 9)).pack(side=tk.LEFT)
+            ttk.Combobox(
+                self.period_detail_frame,
+                textvariable=self.var_period_year,
+                values=years_vals,
+                width=7,
+            ).pack(side=tk.LEFT, padx=(3, 0))
+        elif mode == PERIOD_MODE_DATE_RANGE:
+            tk.Label(self.period_detail_frame, text="Từ ngày:", font=("Segoe UI", 9)).pack(side=tk.LEFT)
+            tk.Entry(self.period_detail_frame, textvariable=self.var_period_from_date, width=12, font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=(3, 8))
+            tk.Label(self.period_detail_frame, text="Đến ngày:", font=("Segoe UI", 9)).pack(side=tk.LEFT)
+            tk.Entry(self.period_detail_frame, textvariable=self.var_period_to_date, width=12, font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=(3, 0))
+        elif mode == PERIOD_MODE_LIST:
+            tk.Entry(
+                self.period_detail_frame,
+                textvariable=self.var_period_list,
+                width=28,
+                font=("Segoe UI", 9),
+            ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 4))
+            tk.Button(
+                self.period_detail_frame,
+                text="Chọn từ DS...",
+                command=self.open_period_picker_dialog,
+                bg="#E1EBF5",
+                font=("Segoe UI", 8),
+            ).pack(side=tk.LEFT)
+
+    def _build_period_filter_from_ui(self) -> PeriodFilter:
+        mode = self.var_period_mode.get()
+        use_decl = bool(self.var_use_declared_period.get())
+        if mode == PERIOD_MODE_ALL:
+            return PeriodFilter.all_periods()
+        if mode == PERIOD_MODE_MATCH_XML:
+            return PeriodFilter.for_match_xml(use_declared_period_for_internal=use_decl)
+        if mode == PERIOD_MODE_MONTH:
+            m = int(self.var_period_month.get().strip())
+            y = int(self.var_period_year.get().strip())
+            return PeriodFilter.for_month(y, m, use_declared_period_for_internal=use_decl)
+        if mode == PERIOD_MODE_QUARTER:
+            q_txt = self.var_period_quarter.get().strip().upper().replace("Q", "")
+            q = int(q_txt)
+            y = int(self.var_period_year.get().strip())
+            return PeriodFilter.for_quarter(y, q, use_declared_period_for_internal=use_decl)
+        if mode == PERIOD_MODE_YEAR:
+            y = int(self.var_period_year.get().strip())
+            return PeriodFilter.for_year(y, use_declared_period_for_internal=use_decl)
+        if mode == PERIOD_MODE_DATE_RANGE:
+            return PeriodFilter.for_date_range(
+                self.var_period_from_date.get().strip(),
+                self.var_period_to_date.get().strip(),
+                use_declared_period_for_internal=use_decl,
+            )
+        if mode == PERIOD_MODE_LIST:
+            raw_spec = self.var_period_list.get().strip()
+            if not raw_spec:
+                raise ValueError("Vui lòng nhập hoặc chọn ít nhất 1 kỳ (VD: Q1/2024, Q2/2024 hoặc 07/2024, 08/2024).")
+            return PeriodFilter.from_spec(period_spec=raw_spec, use_declared_period_for_internal=use_decl)
+        return PeriodFilter.all_periods()
+
+    def start_scan_periods(self):
+        in_gdt = self.var_in_gdt.get().strip()
+        in_nb = self.var_in_nb.get().strip()
+        out_gdt = self.var_out_gdt.get().strip()
+        out_nb = self.var_out_nb.get().strip()
+        xml_ret = self.var_xml_return.get().strip()
+        if not (in_gdt or in_nb or out_gdt or out_nb or xml_ret):
+            messagebox.showwarning("Chưa chọn dữ liệu", "Vui lòng chọn ít nhất 1 file/thư mục hóa đơn, bảng kê hoặc XML trước khi quét kỳ!")
+            return
+        use_decl = bool(self.var_use_declared_period.get())
+        self.btn_scan_periods.config(state=tk.DISABLED)
+        self.lbl_period_scan_status.config(text="Đang quét các kỳ tính thuế có trong dữ liệu đã chọn...", fg="#1F4E79")
+        threading.Thread(
+            target=self._run_scan_periods_worker,
+            args=(in_gdt, in_nb, out_gdt, out_nb, xml_ret, use_decl),
+            daemon=True,
+        ).start()
+
+    def _run_scan_periods_worker(self, in_gdt, in_nb, out_gdt, out_nb, xml_ret, use_decl):
+        try:
+            in_gdt_list = ExcelNormalizer.normalize_multiple_sources(in_gdt, deduplicate=True, invoice_side='in') if in_gdt else []
+            in_nb_list = ExcelNormalizer.normalize_multiple_sources(in_nb, deduplicate=False, invoice_side='in') if in_nb else []
+            out_gdt_list = ExcelNormalizer.normalize_multiple_sources(out_gdt, deduplicate=True, invoice_side='out') if out_gdt else []
+            out_nb_list = ExcelNormalizer.normalize_multiple_sources(out_nb, deduplicate=False, invoice_side='out') if out_nb else []
+            vat_ret = TaxXmlParser.parse_multiple_vat_returns(xml_ret) if xml_ret else None
+            xml_periods = (vat_ret.get('periods_detail') or []) if vat_ret else []
+
+            cov = analyze_period_coverage(
+                in_gdt=in_gdt_list,
+                in_nb=in_nb_list,
+                out_gdt=out_gdt_list,
+                out_nb=out_nb_list,
+                xml_periods_detail=xml_periods,
+                use_declared_period_for_internal=use_decl,
+            )
+            self.scanned_period_coverage = cov
+
+            def _on_scanned():
+                by_src = cov.get("by_source", {})
+                common = cov.get("common_periods", [])
+                warns = cov.get("mismatch_warnings", [])
+                gran_txt = "Quý" if cov.get("granularity") == "quarter" else "Tháng"
+
+                if common:
+                    self.btn_pick_common.config(state=tk.NORMAL)
+                else:
+                    self.btn_pick_common.config(state=tk.DISABLED)
+
+                if warns:
+                    status_msg = f"⚠ PHÁT HIỆN LỆCH KỲ! Kỳ chung ({gran_txt}): {', '.join(common) if common else 'Không có kỳ giao nhau'}"
+                    self.lbl_period_scan_status.config(text=status_msg, fg="#9C0006")
+                else:
+                    status_msg = f"✓ Các nguồn khớp kỳ ({gran_txt}): {', '.join(common) if common else 'Chưa có kỳ'}"
+                    self.lbl_period_scan_status.config(text=status_msg, fg="#006100")
+
+                detail_lines = [f"Đơn vị kỳ gợi ý: Theo {gran_txt}", ""]
+                for s_name, p_list in by_src.items():
+                    p_str = ", ".join(p_list) if len(p_list) <= 12 else f"{p_list[0]} .. {p_list[-1]} ({len(p_list)} kỳ)"
+                    detail_lines.append(f"• {s_name}: {p_str}")
+                detail_lines.append("")
+                detail_lines.append(f"► Kỳ giao nhau chung của các nguồn: {', '.join(common) if common else '(Không có kỳ chung)'}")
+                if warns:
+                    detail_lines.append("")
+                    detail_lines.append("CẢNH BÁO LỆCH KỲ:")
+                    for w in warns:
+                        detail_lines.append(f"  - {w}")
+
+                self._refresh_period_controls()
+                self.open_period_picker_dialog(summary_text="\n".join(detail_lines))
+
+            self.root.after(0, _on_scanned)
+        except Exception as e:
+            err_msg = str(e)
+            self.root.after(0, lambda m=err_msg: messagebox.showerror("Lỗi quét kỳ", f"Không thể quét kỳ dữ liệu:\n{m}"))
+        finally:
+            self.root.after(0, lambda: self.btn_scan_periods.config(state=tk.NORMAL))
+
+    def apply_common_periods(self):
+        cov = self.scanned_period_coverage or {}
+        common = cov.get("common_periods") or []
+        if not common:
+            messagebox.showinfo("Chưa có kỳ chung", "Hãy bấm 'Quét kỳ từ dữ liệu' trước để xác định các kỳ giao nhau.")
+            return
+        self.var_period_mode.set(PERIOD_MODE_LIST)
+        self.var_period_list.set(", ".join(common))
+        self._refresh_period_controls()
+        self.lbl_period_scan_status.config(
+            text=f"Đã khóa đối chiếu theo đúng {len(common)} kỳ chung: {', '.join(common[:6])}{'...' if len(common) > 6 else ''}",
+            fg="#006100",
+        )
+
+    def open_period_picker_dialog(self, summary_text: str = ""):
+        cov = self.scanned_period_coverage
+        if not cov:
+            messagebox.showinfo(
+                "Chưa quét kỳ dữ liệu",
+                "Vui lòng bấm nút '🔎 Quét kỳ từ dữ liệu' trước để phần mềm tự nhận diện các Tháng / Quý có trong file!"
+            )
+            return
+
+        dlg = tk.Toplevel(self.root)
+        dlg.title("Chọn kỳ đối chiếu đúng trọng tâm")
+        dlg.geometry("620x500")
+        dlg.transient(self.root)
+        dlg.grab_set()
+
+        if summary_text:
+            box_info = tk.LabelFrame(dlg, text="  Độ phủ kỳ tính thuế theo từng nguồn dữ liệu  ", font=("Segoe UI", 9, "bold"), fg="#1F4E79", padx=8, pady=6)
+            box_info.pack(fill=tk.X, padx=10, pady=(10, 6))
+            txt_info = tk.Text(box_info, height=7, font=("Consolas", 9), bg="#F8F9FA", wrap=tk.WORD)
+            txt_info.insert("1.0", summary_text)
+            txt_info.config(state=tk.DISABLED)
+            txt_info.pack(fill=tk.X)
+
+        gran_var = tk.StringVar(value=cov.get("granularity", "month"))
+        top_bar = tk.Frame(dlg)
+        top_bar.pack(fill=tk.X, padx=10, pady=(4, 4))
+        tk.Label(top_bar, text="Chọn theo nhóm kỳ:", font=("Segoe UI", 9, "bold")).pack(side=tk.LEFT)
+        tk.Radiobutton(top_bar, text="Theo Quý (Q1..Q4)", variable=gran_var, value="quarter", command=lambda: _render_checks()).pack(side=tk.LEFT, padx=8)
+        tk.Radiobutton(top_bar, text="Theo Tháng (MM/YYYY)", variable=gran_var, value="month", command=lambda: _render_checks()).pack(side=tk.LEFT, padx=4)
+        tk.Radiobutton(top_bar, text="Theo Năm", variable=gran_var, value="year", command=lambda: _render_checks()).pack(side=tk.LEFT, padx=4)
+
+        chk_container = tk.LabelFrame(dlg, text="  Tích chọn 1 hoặc nhiều kỳ muốn so sánh  ", font=("Segoe UI", 9, "bold"), fg="#1F4E79", padx=8, pady=6)
+        chk_container.pack(fill=tk.BOTH, expand=True, padx=10, pady=4)
+
+        canvas = tk.Canvas(chk_container, highlightthickness=0)
+        sb = ttk.Scrollbar(chk_container, orient=tk.VERTICAL, command=canvas.yview)
+        inner = tk.Frame(canvas)
+        inner.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.create_window((0, 0), window=inner, anchor="nw")
+        canvas.configure(yscrollcommand=sb.set)
+        canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        sb.pack(side=tk.RIGHT, fill=tk.Y)
+
+        check_vars = {}
+        common_set = set(cov.get("common_periods") or [])
+        existing_selected = {s.strip().upper() for s in self.var_period_list.get().replace(";", ",").split(",") if s.strip()}
+
+        def _render_checks():
+            for child in inner.winfo_children():
+                child.destroy()
+            check_vars.clear()
+            g = gran_var.get()
+            if g == "quarter":
+                items = cov.get("all_quarters") or []
+            elif g == "year":
+                items = cov.get("all_years") or []
+            else:
+                items = cov.get("all_months") or []
+
+            for idx, pk in enumerate(items):
+                default_on = (pk.upper() in existing_selected) if existing_selected else (pk in common_set)
+                v = tk.BooleanVar(value=default_on)
+                check_vars[pk] = v
+                suffix = "  (kỳ chung)" if pk in common_set else ""
+                cb = tk.Checkbutton(
+                    inner,
+                    text=f"{pk}{suffix}",
+                    variable=v,
+                    font=("Segoe UI", 9, "bold" if pk in common_set else "normal"),
+                    fg="#006100" if pk in common_set else "#333333",
+                    anchor="w",
+                )
+                cb.grid(row=idx // 3, column=idx % 3, sticky="w", padx=10, pady=3)
+
+        _render_checks()
+
+        btn_bar = tk.Frame(dlg)
+        btn_bar.pack(fill=tk.X, padx=10, pady=(4, 10))
+
+        def _select_common():
+            for pk, v in check_vars.items():
+                v.set(pk in common_set)
+
+        def _select_all():
+            for v in check_vars.values():
+                v.set(True)
+
+        def _clear_all():
+            for v in check_vars.values():
+                v.set(False)
+
+        def _confirm():
+            picked = [pk for pk, v in check_vars.items() if v.get()]
+            if not picked:
+                messagebox.showwarning("Chưa chọn kỳ", "Vui lòng tích chọn ít nhất 1 kỳ tính thuế!", parent=dlg)
+                return
+            self.var_period_mode.set(PERIOD_MODE_LIST)
+            self.var_period_list.set(", ".join(picked))
+            self._refresh_period_controls()
+            self.lbl_period_scan_status.config(
+                text=f"Đã chọn đối chiếu {len(picked)} kỳ: {', '.join(picked[:6])}{'...' if len(picked) > 6 else ''}",
+                fg="#1F4E79",
+            )
+            dlg.destroy()
+
+        tk.Button(btn_bar, text="Chọn kỳ chung", command=_select_common, bg="#E2EFDA", fg="#385623", font=("Segoe UI", 8, "bold")).pack(side=tk.LEFT, padx=2)
+        tk.Button(btn_bar, text="Chọn tất cả", command=_select_all, bg="#E1EBF5", font=("Segoe UI", 8)).pack(side=tk.LEFT, padx=2)
+        tk.Button(btn_bar, text="Bỏ chọn", command=_clear_all, bg="#F2F2F2", font=("Segoe UI", 8)).pack(side=tk.LEFT, padx=2)
+        tk.Button(btn_bar, text="Hủy", command=dlg.destroy, width=10).pack(side=tk.RIGHT, padx=2)
+        tk.Button(btn_bar, text="✓ Áp dụng kỳ đã chọn", command=_confirm, bg="#2E75B6", fg="white", font=("Segoe UI", 9, "bold"), padx=10).pack(side=tk.RIGHT, padx=4)
+
     def start_reconciliation(self):
         in_gdt = self.var_in_gdt.get().strip()
         in_nb = self.var_in_nb.get().strip()
@@ -594,6 +1023,12 @@ class VatReconcilerApp:
         if not (in_gdt or in_nb or out_gdt or out_nb or xml_ret):
             messagebox.showwarning("Chưa chọn dữ liệu", "Vui lòng chọn ít nhất 1 file/thư mục hóa đơn, bảng kê hoặc tờ khai XML để đối chiếu!")
             return
+
+        try:
+            period_filter = self._build_period_filter_from_ui()
+        except Exception as e:
+            messagebox.showerror("Cấu hình chọn kỳ không hợp lệ", str(e))
+            return
             
         self.btn_run.config(state=tk.DISABLED)
         self.btn_open_excel.config(state=tk.DISABLED)
@@ -601,13 +1036,38 @@ class VatReconcilerApp:
         for row in self.tree.get_children():
             self.tree.delete(row)
             
-        threading.Thread(target=self._run_process, daemon=True).start()
+        threading.Thread(target=self._run_process, args=(period_filter,), daemon=True).start()
         
-    def _run_process(self):
+    def _run_process(self, period_filter: PeriodFilter = None):
         try:
+            p_filter = period_filter or PeriodFilter.all_periods()
             self.log("[*] Bắt đầu quy trình kiểm tra đối chiếu số liệu...")
+            if p_filter.is_active:
+                self.log(f"[*] Phạm vi chọn kỳ đối chiếu: {p_filter.label}")
+
             in_gdt_list, in_nb_list = [], []
             out_gdt_list, out_nb_list = [], []
+            vat_ret = None
+            period_warnings = []
+
+            # Đọc XML trước để nếu người dùng chọn 'Tự động khớp kỳ XML' thì chốt kỳ ngay trước khi lọc hóa đơn
+            xml_ret = self.var_xml_return.get().strip()
+            if xml_ret:
+                self.log(f"[*] Phân tích hồ sơ Tờ khai thuế 01/GTGT (XML)...")
+                vat_ret = TaxXmlParser.parse_multiple_vat_returns(xml_ret, log_fn=self.log, period_filter=p_filter)
+                if vat_ret:
+                    self.log(f"   + NNT: {vat_ret['ten_nnt']} | MST: {vat_ret['ma_so_thue']} | Kỳ/Giai đoạn: {vat_ret['ky_tinh_thue']}")
+                    period_warnings.extend(vat_ret.get('filter_warnings') or [])
+                    if p_filter.mode == 'match_xml':
+                        p_filter = p_filter.resolve_with_xml_periods(vat_ret.get('periods_detail') or [])
+                        self.log(f"[*] Đã tự động khóa lọc hóa đơn khớp đúng kỳ XML: {p_filter.label}")
+                else:
+                    self.log("   [!] Không tìm thấy tờ khai XML 01/GTGT hợp lệ nào khớp với kỳ đã chọn.")
+                    if p_filter.mode == 'match_xml':
+                        p_filter = PeriodFilter.all_periods()
+            elif p_filter.mode == 'match_xml':
+                self.log("   [!] Chưa chọn Tờ khai XML 01/GTGT -> Chuyển về đối chiếu toàn bộ dữ liệu.")
+                p_filter = PeriodFilter.all_periods()
             
             in_gdt = self.var_in_gdt.get().strip()
             if in_gdt:
@@ -615,6 +1075,9 @@ class VatReconcilerApp:
                 self.log(f"-> Đang chuẩn hóa HĐĐT Mua vào TCT ({len(files)} file)...")
                 in_gdt_list = ExcelNormalizer.normalize_multiple_sources(in_gdt, deduplicate=True, invoice_side='in', log_fn=self.log)
                 self.log(f"   => Tổng cộng HĐĐT Mua vào TCT hợp lệ (đã lọc HĐ hủy & quy đổi tỷ giá): {len(in_gdt_list):,} hóa đơn.")
+                if p_filter.is_active:
+                    in_gdt_list, st = filter_invoices_by_period(in_gdt_list, p_filter, is_internal=False)
+                    self.log(f"   => Sau lọc kỳ [{p_filter.label}]: giữ {st['kept']:,}/{st['total']:,} HĐ (loại {st['excluded']:,} HĐ ngoài kỳ).")
                 
             in_nb = self.var_in_nb.get().strip()
             if in_nb:
@@ -622,6 +1085,9 @@ class VatReconcilerApp:
                 self.log(f"-> Đang chuẩn hóa Bảng kê Mua vào Nội bộ ({len(files)} file)...")
                 in_nb_list = ExcelNormalizer.normalize_multiple_sources(in_nb, deduplicate=False, invoice_side='in', log_fn=self.log)
                 self.log(f"   => Tổng cộng Bảng kê Mua vào Nội bộ: {len(in_nb_list):,} hóa đơn.")
+                if p_filter.is_active:
+                    in_nb_list, st = filter_invoices_by_period(in_nb_list, p_filter, is_internal=True)
+                    self.log(f"   => Sau lọc kỳ [{p_filter.label}]: giữ {st['kept']:,}/{st['total']:,} HĐ (loại {st['excluded']:,} HĐ ngoài kỳ).")
                 
             out_gdt = self.var_out_gdt.get().strip()
             if out_gdt:
@@ -629,6 +1095,9 @@ class VatReconcilerApp:
                 self.log(f"-> Đang chuẩn hóa HĐĐT Bán ra TCT ({len(files)} file)...")
                 out_gdt_list = ExcelNormalizer.normalize_multiple_sources(out_gdt, deduplicate=True, invoice_side='out', log_fn=self.log)
                 self.log(f"   => Tổng cộng HĐĐT Bán ra TCT hợp lệ (đã lọc HĐ hủy & quy đổi tỷ giá): {len(out_gdt_list):,} hóa đơn.")
+                if p_filter.is_active:
+                    out_gdt_list, st = filter_invoices_by_period(out_gdt_list, p_filter, is_internal=False)
+                    self.log(f"   => Sau lọc kỳ [{p_filter.label}]: giữ {st['kept']:,}/{st['total']:,} HĐ (loại {st['excluded']:,} HĐ ngoài kỳ).")
                 
             out_nb = self.var_out_nb.get().strip()
             if out_nb:
@@ -636,6 +1105,23 @@ class VatReconcilerApp:
                 self.log(f"-> Đang chuẩn hóa Bảng kê Bán ra Nội bộ ({len(files)} file)...")
                 out_nb_list = ExcelNormalizer.normalize_multiple_sources(out_nb, deduplicate=False, invoice_side='out', log_fn=self.log)
                 self.log(f"   => Tổng cộng Bảng kê Bán ra Nội bộ: {len(out_nb_list):,} hóa đơn.")
+                if p_filter.is_active:
+                    out_nb_list, st = filter_invoices_by_period(out_nb_list, p_filter, is_internal=True)
+                    self.log(f"   => Sau lọc kỳ [{p_filter.label}]: giữ {st['kept']:,}/{st['total']:,} HĐ (loại {st['excluded']:,} HĐ ngoài kỳ).")
+
+            # Kiểm tra cảnh báo lệch kỳ giữa các nguồn
+            cov = analyze_period_coverage(
+                in_gdt=in_gdt_list,
+                in_nb=in_nb_list,
+                out_gdt=out_gdt_list,
+                out_nb=out_nb_list,
+                xml_periods_detail=(vat_ret.get('periods_detail') or []) if vat_ret else [],
+                use_declared_period_for_internal=p_filter.use_declared_period_for_internal,
+            )
+            for w in cov.get('mismatch_warnings') or []:
+                if w not in period_warnings:
+                    period_warnings.append(w)
+                self.log(f"[!] {w}")
                 
             in_rec = None
             if in_gdt_list or in_nb_list:
@@ -658,31 +1144,37 @@ class VatReconcilerApp:
                 self.log(f"   + Chỉ có ở Nội bộ: {s['only_in_internal_count']:,} HĐ")
                 
             ret_rec = None
-            xml_ret = self.var_xml_return.get().strip()
-            if xml_ret:
-                self.log(f"[*] Phân tích hồ sơ Tờ khai thuế 01/GTGT (XML)...")
-                vat_ret = TaxXmlParser.parse_multiple_vat_returns(xml_ret, log_fn=self.log)
-                if vat_ret:
-                    self.log(f"   + NNT: {vat_ret['ten_nnt']} | MST: {vat_ret['ma_so_thue']} | Kỳ/Giai đoạn: {vat_ret['ky_tinh_thue']}")
-                    
-                    final_in = in_nb_list if in_nb_list else in_gdt_list
-                    final_out = out_nb_list if out_nb_list else out_gdt_list
-                    
-                    ret_rec = VatReconciler.reconcile_with_vat_return(final_in, final_out, vat_ret)
-                    
-                    for comp in ret_rec['comparisons']:
-                        diff_val = comp['chenh_lech']
-                        diff_str = f"{diff_val:+,.0f}" if diff_val != 0 else "0"
-                        self.tree.insert("", tk.END, values=(
-                            comp['chi_tieu_ma'],
-                            comp['ten_chi_tieu'],
-                            f"{comp['so_hoa_don']:,.0f}",
-                            f"{comp['so_to_khai']:,.0f}",
-                            diff_str,
-                            comp['danh_gia']
-                        ))
-                else:
-                    self.log("   [!] Không tìm thấy tờ khai XML 01/GTGT hợp lệ nào trong đường dẫn đã chọn.")
+            if vat_ret:
+                final_in = in_nb_list if in_nb_list else in_gdt_list
+                final_out = out_nb_list if out_nb_list else out_gdt_list
+                
+                ret_rec = VatReconciler.reconcile_with_vat_return(final_in, final_out, vat_ret)
+                
+                for comp in ret_rec['comparisons']:
+                    diff_val = comp['chenh_lech']
+                    diff_str = f"{diff_val:+,.0f}" if diff_val != 0 else "0"
+                    self.tree.insert("", tk.END, values=(
+                        comp['chi_tieu_ma'],
+                        comp['ten_chi_tieu'],
+                        f"{comp['so_hoa_don']:,.0f}",
+                        f"{comp['so_to_khai']:,.0f}",
+                        diff_str,
+                        comp['danh_gia']
+                    ))
+
+            per_period_report = build_per_period_reconciliation(
+                in_gdt=in_gdt_list,
+                in_nb=in_nb_list,
+                out_gdt=out_gdt_list,
+                out_nb=out_nb_list,
+                vat_return=vat_ret,
+                period_filter=p_filter,
+            )
+            if per_period_report and per_period_report.get('rows'):
+                self.log(
+                    f"[*] Đã lập bảng Đối chiếu đúng kỳ cho {len(per_period_report['rows'])} kỳ "
+                    f"(Số kỳ có lệch/cảnh báo: {per_period_report['mismatch_period_count']})."
+                )
 
             nnt_risk_report = None
             nnt_dir_path = self.var_nnt_dir.get().strip()
@@ -710,7 +1202,16 @@ class VatReconcilerApp:
                     
             out_path = self.var_out_file.get().strip()
             self.log(f"[*] Xuất báo cáo Excel chuyên sâu ra: {out_path}...")
-            saved = ReconciliationReportExporter.export_report(out_path, in_rec, out_rec, ret_rec, nnt_risk_report=nnt_risk_report)
+            saved = ReconciliationReportExporter.export_report(
+                out_path,
+                in_rec,
+                out_rec,
+                ret_rec,
+                nnt_risk_report=nnt_risk_report,
+                period_scope_label=p_filter.label if p_filter.is_active else None,
+                per_period_report=per_period_report,
+                period_warnings=period_warnings or None,
+            )
             self.last_output_path = os.path.abspath(saved)
             
             self.log(f"\n>>> ĐỐI CHIẾU HOÀN TẤT THÀNH CÔNG!")
